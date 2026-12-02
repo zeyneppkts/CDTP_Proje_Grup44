@@ -164,3 +164,8 @@ Modüller arası veri formatı bu tabloda tek kaynak olarak tutulur. Değişikli
 |---|---|---|
 | 3S 12.6V 4A Li-ion Şarj Devresi (1 adet) | [Link](https://www.motorobit.com/3s-126v-4a-li-ion-lipo-pil-sarj-devresi) | Robot istasyona yanaşınca pili otomatik şarj etmek için. |
 | 4 Pin 13,5 mm Pogo Pin Manyetik Konnektör Takımı (1 adet) | [Link](https://www.motorobit.com/4-pin-135mm-pogo-pin-manyetik-konnektor-takimi) | Robot ile istasyon arasında kendiliğinden hizalanan şarj teması için. |
+
+## ROBOTSEPETİ (Tekerlekler)
+| Ürün | Link | Neden |
+|---|---|---|
+| Pololu Multi-Hub Beyaz Teker 80×10 mm, 2'li paket | [Link](https://www.robotsepeti.com/multi-hub-beyaz-tekerlek-8010mm-3-4-mm-saftlar-icin-insortlerle-pl-3691) | tekerlek |
