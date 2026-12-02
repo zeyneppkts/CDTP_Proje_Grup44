@@ -1,0 +1,43 @@
+{
+  "expo": {
+    "name": "CDTP Robot İzleyici",
+    "slug": "cdtp-grup44-mobil",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Robotun görev sırasındaki hareketlerini ölçmek ve video kaydı almak için kamera erişimi gereklidir.",
+        "NSMicrophoneUsageDescription": "Test video kaydı için mikrofon erişimi gereklidir."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0F172A",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-sharing",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Robotun hareketlerini takip etmek ve test kaydı almak için kamera izni gereklidir.",
+          "microphonePermission": "Test video kaydı için mikrofon izni gereklidir."
+        }
+      ]
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/zeyneppkts/CDTP_Proje_Grup44/schemas/telemetry_schema.json",
+  "title": "CDTP Grup 44 Robot Telemetry Packet (A -> D)",
+  "description": "Denge robotundan (Modül A) mobil değerlendirme uygulamasına (Modül D) 1-2 Hz sıklığında gönderilen JSON telemetri paketi.",
+  "type": "object",
+  "required": [
+    "ts_ms",
+    "pitch_deg",
+    "charging",
+    "battery_pct",
+    "last_cmd",
+    "cmd_ts_ms"
+  ],
+  "properties": {
+    "ts_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Paketin robot tarafından oluşturulduğu zaman damgası (Unix epoch ms veya robot boot ms)."
+    },
+    "pitch_deg": {
+      "type": "number",
+      "minimum": -90.0,
+      "maximum": 90.0,
+      "description": "Robotun güncel gövde eğim açısı (derece). 0° dik konum, + ileri eğim, - geri eğim."
+    },
+    "charging": {
+      "type": "boolean",
+      "description": "Donanımsal CHG/STAT çıkışından okunan gerçek şarj durumu (true = şarj oluyor)."
+    },
+    "battery_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Batarya doluluk yüzdesi (%0 - %100)."
+    },
+    "last_cmd": {
+      "type": "string",
+      "enum": ["NONE", "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP"],
+      "description": "Giyilebilir eldivenden (Modül B) alınan son komut."
+    },
+    "cmd_ts_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Son eldiven komutunun robota ulaştığı zaman damgası (ms)."
+    }
+  },
+  "additionalProperties": false
+}
