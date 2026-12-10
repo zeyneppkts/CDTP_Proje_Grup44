@@ -1,5 +1,7 @@
 import { ConnectionStatus, RobotCommand, TelemetryPacket } from '../types/telemetry';
 
+export type DemoScenario = 'STATIC' | 'FORWARD' | 'CHARGING' | 'FALL' | 'DROP_LINK';
+
 export interface TelemetrySnapshot {
   status: ConnectionStatus;
   latest: TelemetryPacket | null;
@@ -8,6 +10,7 @@ export interface TelemetrySnapshot {
   maxGapMs: number;
   disconnectCount: number;
   errorMessage: string | null;
+  demoMode: boolean;
 }
 
 type Listener = (snapshot: TelemetrySnapshot) => void;
@@ -23,14 +26,22 @@ const VALID_COMMANDS = new Set<RobotCommand>([
 
 /**
  * Ö4.1: Robot ile >=1 Hz kablosuz telemetri bağlantısı ve 2000 ms kopma denetçisi.
- * Not: Kabul testi kuralı gereği bu istemci robota hiçbir kontrol komutu göndermez (salt okunur).
+ * - Gerçek testte ESP32 SoftAP WebSocket sunucusuna salt okunur bağlanır.
+ * - Saha/sunum testi için dahili Demo Simülatörü desteği içerir (varsayılan kapalı).
  */
 export class TelemetryClient {
   private ws: WebSocket | null = null;
   private url = '';
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private demoTimer: ReturnType<typeof setInterval> | null = null;
   private shouldReconnect = false;
+
+  private demoMode = false;
+  private demoScenario: DemoScenario = 'STATIC';
+  private demoTick = 0;
+  private demoBattery = 86;
+  private demoDropUntil = 0;
 
   private status: ConnectionStatus = 'DISCONNECTED';
   private latest: TelemetryPacket | null = null;
@@ -57,6 +68,7 @@ export class TelemetryClient {
 
   connect(url: string): void {
     this.disconnect();
+    this.demoMode = false;
     this.url = url.trim();
     this.shouldReconnect = true;
     this.errorMessage = null;
@@ -64,8 +76,67 @@ export class TelemetryClient {
     this.startWatchdog();
   }
 
+  startDemoMode(scenario: DemoScenario = 'STATIC'): void {
+    this.disconnect();
+    this.demoMode = true;
+    this.demoScenario = scenario;
+    this.demoTick = 0;
+    this.demoDropUntil = 0;
+    this.shouldReconnect = true;
+    this.status = 'CONNECTED';
+    this.lastPacketAtMs = Date.now();
+    this.errorMessage = null;
+    this.startWatchdog();
+
+    this.demoTimer = setInterval(() => {
+      const now = Date.now();
+      if (now < this.demoDropUntil) return;
+
+      this.demoTick += 1;
+      let pitchDeg = Number((Math.sin(this.demoTick * 0.4) * 1.3).toFixed(2));
+      let charging = false;
+      let lastCmd: RobotCommand = 'STOP';
+
+      if (this.demoScenario === 'FORWARD') {
+        pitchDeg = Number((3.6 + Math.sin(this.demoTick) * 0.4).toFixed(2));
+        lastCmd = 'FORWARD';
+      } else if (this.demoScenario === 'CHARGING') {
+        pitchDeg = 0.2;
+        charging = true;
+        this.demoBattery = Math.min(100, Number((this.demoBattery + 0.1).toFixed(1)));
+      } else if (this.demoScenario === 'FALL') {
+        pitchDeg = 38.5;
+      }
+
+      const packet: TelemetryPacket = {
+        ts_ms: now,
+        pitch_deg: pitchDeg,
+        charging,
+        battery_pct: this.demoBattery,
+        last_cmd: lastCmd,
+        cmd_ts_ms: now,
+      };
+      this.ingestPacket(packet);
+    }, 500);
+
+    this.emit();
+  }
+
+  setDemoScenario(scenario: DemoScenario): void {
+    this.demoScenario = scenario;
+    if (scenario === 'DROP_LINK') {
+      this.demoDropUntil = Date.now() + 3200;
+      this.demoScenario = 'STATIC';
+    }
+  }
+
   disconnect(): void {
     this.shouldReconnect = false;
+    this.demoMode = false;
+    if (this.demoTimer) {
+      clearInterval(this.demoTimer);
+      this.demoTimer = null;
+    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -83,6 +154,25 @@ export class TelemetryClient {
       this.ws = null;
     }
     this.status = 'DISCONNECTED';
+    this.emit();
+  }
+
+  private ingestPacket(parsed: TelemetryPacket): void {
+    const now = Date.now();
+    if (this.lastPacketAtMs !== null) {
+      const gap = now - this.lastPacketAtMs;
+      if (gap > this.maxGapMs) {
+        this.maxGapMs = gap;
+      }
+    }
+    this.lastPacketAtMs = now;
+    this.latest = parsed;
+    this.status = 'CONNECTED';
+    this.errorMessage = null;
+
+    this.recentTimestamps.push(now);
+    const cutoff = now - 5000;
+    this.recentTimestamps = this.recentTimestamps.filter((t) => t >= cutoff);
     this.emit();
   }
 
@@ -104,26 +194,9 @@ export class TelemetryClient {
 
       socket.onmessage = (event) => {
         const parsed = this.parsePacket(String(event.data));
-        if (!parsed) return;
-
-        const now = Date.now();
-        if (this.lastPacketAtMs !== null) {
-          const gap = now - this.lastPacketAtMs;
-          if (gap > this.maxGapMs) {
-            this.maxGapMs = gap;
-          }
+        if (parsed) {
+          this.ingestPacket(parsed);
         }
-        this.lastPacketAtMs = now;
-        this.latest = parsed;
-        this.status = 'CONNECTED';
-        this.errorMessage = null;
-
-        // Son 5 saniyedeki paket sayısından gerçek zamanlı Hz hesabı
-        this.recentTimestamps.push(now);
-        const cutoff = now - 5000;
-        this.recentTimestamps = this.recentTimestamps.filter((t) => t >= cutoff);
-
-        this.emit();
       };
 
       socket.onerror = () => {
@@ -132,7 +205,7 @@ export class TelemetryClient {
       };
 
       socket.onclose = () => {
-        if (this.shouldReconnect) {
+        if (this.shouldReconnect && !this.demoMode) {
           this.status = 'TIMEOUT';
           this.disconnectCount += 1;
           this.emit();
@@ -156,7 +229,6 @@ export class TelemetryClient {
       if (age > this.maxGapMs) {
         this.maxGapMs = age;
       }
-      // Teknik şartname: Bağlantı uygulama çalışırken 2 sn'den fazla kopmamalıdır
       if (age > 2000 && this.status !== 'TIMEOUT') {
         this.status = 'TIMEOUT';
         this.disconnectCount += 1;
@@ -197,6 +269,7 @@ export class TelemetryClient {
       maxGapMs: this.maxGapMs,
       disconnectCount: this.disconnectCount,
       errorMessage: this.errorMessage,
+      demoMode: this.demoMode,
     };
   }
 

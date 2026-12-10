@@ -20,7 +20,7 @@ export const TelemetryBar: React.FC<Props> = ({ snapshot }) => {
 
   const statusLabel =
     status === 'CONNECTED'
-      ? `BAĞLI (${hz.toFixed(1)} Hz)`
+      ? `${snapshot.demoMode ? 'DEMO ' : ''}BAĞLI (${hz.toFixed(1)} Hz)`
       : status === 'CONNECTING'
       ? 'BAĞLANIYOR...'
       : status === 'TIMEOUT'

@@ -60,7 +60,7 @@ export const OFFICIAL_TASKS: TaskDefinition[] = [
     id: 'INTEGRATED_MISSION',
     title: 'Bütünleşik Görev',
     moduleCode: 'Modül E',
-    metricSummary: 'İlaç kutusunu düşürmeden taşıma + otonom şarj',
+    metricSummary: 'İlaç kutusu + 5 sn bekleme + otonom şarj',
   },
 ];
 
@@ -72,11 +72,22 @@ export interface VisualMetrics {
   dockAligned: boolean;
 }
 
+export interface TimelineSample {
+  tSec: number;
+  pitchDeg: number | null;
+  charging: boolean;
+  distanceMeters: number;
+  motionState: MotionState;
+  direction: MotionDirection;
+  lastCommand: RobotCommand;
+}
+
 export interface TestSessionStats {
   taskId: TaskId;
   startedAtIso: string;
   endedAtIso: string;
   durationSec: number;
+  holdSteadySec: number;
   maxAbsPitchDeg: number;
   fallDetected: boolean;
   maxConnectionGapMs: number;
@@ -89,10 +100,11 @@ export interface TestSessionStats {
   finalBatteryPct: number | null;
   sampleCount: number;
   videoUri: string | null;
+  timeline: TimelineSample[];
 }
 
 export interface TestReportPayload {
-  schemaVersion: '1.0';
+  schemaVersion: '1.1';
   project: 'YTU-EEF-CDTP-Grup44';
   reportId: string;
   taskTitle: string;

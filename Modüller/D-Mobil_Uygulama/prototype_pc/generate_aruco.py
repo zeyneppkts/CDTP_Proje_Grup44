@@ -43,7 +43,10 @@ def main() -> None:
         )
 
         out_path = OUTPUT_DIR / f"aruco_4x4_id{marker_id}_{slug}.png"
-        cv2.imwrite(str(out_path), canvas)
+        ok, encoded = cv2.imencode(".png", canvas)
+        if not ok:
+            raise RuntimeError(f"PNG kodlama hatasi: {out_path}")
+        encoded.tofile(str(out_path))
         print(f"[OK] Olusturuldu: {out_path}")
 
 

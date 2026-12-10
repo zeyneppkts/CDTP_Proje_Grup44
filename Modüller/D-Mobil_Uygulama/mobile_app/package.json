@@ -3,16 +3,19 @@
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "buffer": "^6.0.3",
     "expo": "~58.1.1",
     "expo-camera": "~58.0.14",
     "expo-crypto": "~58.0.9",
     "expo-file-system": "~58.0.16",
     "expo-sharing": "~58.0.24",
     "expo-status-bar": "~58.0.5",
+    "jpeg-js": "^0.4.4",
     "react": "19.3.0",
     "react-native": "0.88.1"
   },
   "devDependencies": {
+    "@types/jpeg-js": "^0.3.0",
     "@types/react": "~19.3.0",
     "typescript": "~6.0.3"
   },
@@ -20,7 +23,8 @@
     "start": "node -r ./polyfill-node20.cjs ./node_modules/expo/bin/cli start",
     "android": "node -r ./polyfill-node20.cjs ./node_modules/expo/bin/cli start --android",
     "ios": "node -r ./polyfill-node20.cjs ./node_modules/expo/bin/cli start --ios",
-    "web": "node -r ./polyfill-node20.cjs ./node_modules/expo/bin/cli start --web"
+    "web": "node -r ./polyfill-node20.cjs ./node_modules/expo/bin/cli start --web",
+    "test": "node ./scripts/run_tests.mjs"
   },
   "private": true
 }

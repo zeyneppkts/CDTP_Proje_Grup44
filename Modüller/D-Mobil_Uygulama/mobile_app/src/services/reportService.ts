@@ -1,7 +1,9 @@
 import * as Crypto from 'expo-crypto';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { SealedTestReport, TestReportPayload } from '../types/telemetry';
+
+const REPORT_PREFIX = 'cdtp_rapor_';
 
 /**
  * Rapor içeriğini deterministik JSON dizesine dönüştürüp SHA-256 özetini hesaplar.
@@ -20,7 +22,7 @@ export async function sealAndSaveReport(
 
   let fileUri: string | null = null;
   try {
-    const fileName = `cdtp_rapor_${payload.reportId}.json`;
+    const fileName = `${REPORT_PREFIX}${payload.reportId}.json`;
     const file = new File(Paths.document, fileName);
     const content = JSON.stringify(
       {
@@ -34,7 +36,6 @@ export async function sealAndSaveReport(
     file.write(content);
     fileUri = file.uri;
   } catch {
-    // Web veya kısıtlı ortamda dosya yazımı başarısız olursa bellekte mühürlü rapor tutulur
     fileUri = null;
   }
 
@@ -44,6 +45,41 @@ export async function sealAndSaveReport(
     sealedAtIso,
     fileUri,
   };
+}
+
+/**
+ * Cihaz belleğinde saklanan tüm mühürlü raporları uygulama açılışında yükler.
+ */
+export async function loadSavedReports(): Promise<SealedTestReport[]> {
+  try {
+    const dir = new Directory(Paths.document);
+    if (!dir.exists) return [];
+    const entries = dir.list();
+    const reports: SealedTestReport[] = [];
+
+    for (const entry of entries) {
+      if (entry instanceof File && entry.name.startsWith(REPORT_PREFIX) && entry.name.endsWith('.json')) {
+        try {
+          const text = await entry.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.payload?.reportId && typeof parsed?.sha256 === 'string') {
+            reports.push({
+              payload: parsed.payload as TestReportPayload,
+              sha256: parsed.sha256,
+              sealedAtIso: parsed.sealedAtIso ?? '',
+              fileUri: entry.uri,
+            });
+          }
+        } catch {
+          // Bozuk/okunamayan dosya atlanır
+        }
+      }
+    }
+
+    return reports.sort((a, b) => b.sealedAtIso.localeCompare(a.sealedAtIso));
+  } catch {
+    return [];
+  }
 }
 
 export async function verifySealedReport(report: SealedTestReport): Promise<boolean> {
