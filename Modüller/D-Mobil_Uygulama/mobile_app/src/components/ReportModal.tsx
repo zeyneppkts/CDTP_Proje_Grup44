@@ -30,6 +30,7 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
 
   const { payload, sha256, sealedAtIso } = report;
   const { stats } = payload;
+  const timeline = stats.timeline ?? [];
 
   return (
     <Modal visible animationType="slide" transparent>
@@ -54,7 +55,10 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
               <Text style={styles.sectionTitle}>Ölçülen Metrikler</Text>
               <Text style={styles.rowText}>Rapor No: {payload.reportId}</Text>
               <Text style={styles.rowText}>Başlangıç: {stats.startedAtIso}</Text>
-              <Text style={styles.rowText}>Süre: {stats.durationSec.toFixed(1)} sn</Text>
+              <Text style={styles.rowText}>Toplam Süre: {stats.durationSec.toFixed(1)} sn</Text>
+              <Text style={styles.rowText}>
+                Dengede Bekleme: {(stats.holdSteadySec ?? 0).toFixed(1)} sn
+              </Text>
               <Text style={styles.rowText}>
                 Kat Edilen Mesafe: {stats.distanceMeters.toFixed(2)} m
               </Text>
@@ -74,7 +78,8 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
                   : 'Tespit edilmedi'}
               </Text>
               <Text style={styles.rowText}>
-                Video Kaydı: {stats.videoUri ? 'Kaydedildi (MP4)' : 'Yok'}
+                Kayıt Kanıtı: {timeline.length} zaman damgalı örnek
+                {stats.videoUri ? ' + MP4 Video' : ''}
               </Text>
             </View>
 
@@ -87,9 +92,30 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
               ))}
             </View>
 
+            {timeline.length > 0 ? (
+              <View style={styles.box}>
+                <Text style={styles.sectionTitle}>
+                  Zaman Damgalı Kayıt Özeti (Son {Math.min(timeline.length, 6)} Örnek)
+                </Text>
+                {timeline.slice(-6).map((sample, idx) => (
+                  <Text key={idx} style={styles.timelineText}>
+                    t={sample.tSec.toFixed(1)}s | eğim:
+                    {sample.pitchDeg !== null ? `${sample.pitchDeg.toFixed(1)}°` : '--'} |{' '}
+                    {sample.distanceMeters.toFixed(2)}m | {sample.motionState} ({sample.direction})
+                    {sample.charging ? ' ⚡' : ''}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+
             <View style={styles.box}>
               <Text style={styles.sectionTitle}>Bütünlük Mührü (SHA-256)</Text>
-              <Text style={styles.verifyText}>
+              <Text
+                style={[
+                  styles.verifyText,
+                  { color: verified === false ? '#F87171' : '#4ADE80' },
+                ]}
+              >
                 Durum:{' '}
                 {verified === true
                   ? 'DOĞRULANDI (Değiştirilmemiş)'
@@ -176,8 +202,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
+  timelineText: {
+    color: '#94A3B8',
+    fontSize: 10,
+    fontFamily: 'monospace',
+  },
   verifyText: {
-    color: '#4ADE80',
     fontWeight: '700',
     fontSize: 12,
   },

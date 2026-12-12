@@ -1,6 +1,7 @@
 import {
   MotionDirection,
   MotionState,
+  RobotCommand,
   TelemetryPacket,
   TestSessionStats,
 } from '../types/telemetry';
@@ -13,6 +14,13 @@ export interface EvaluationResult {
 export const FALL_PITCH_THRESHOLD_DEG = 28.0;
 export const RECOVERY_PITCH_THRESHOLD_DEG = 10.0;
 export const MAX_CONNECTION_GAP_MS = 2000;
+
+const COMMAND_TO_EXPECTED_DIRECTION: Partial<Record<RobotCommand, MotionDirection>> = {
+  FORWARD: 'ILERI',
+  BACKWARD: 'GERI',
+  LEFT: 'SOL',
+  RIGHT: 'SAG',
+};
 
 /**
  * Eğim ve hareket verisinden teknik şartnamedeki 4 hareket durumunu türetir:
@@ -46,7 +54,7 @@ export function inferMotionFromTelemetry(
 }
 
 /**
- * Ö4.3: Seçilen 4 görevden her biri için teknik şartnamedeki metriklere göre
+ * Ö4.3 & Ö5: Seçilen 4 görevden her biri için teknik şartnamedeki metriklere göre
  * otomatik Geçti / Kaldı değerlendirmesi yapar.
  */
 export function evaluateTestSession(stats: TestSessionStats): EvaluationResult {
@@ -82,7 +90,7 @@ export function evaluateTestSession(stats: TestSessionStats): EvaluationResult {
   // Görev bazlı kurallar
   switch (stats.taskId) {
     case 'STATIC_BALANCE': {
-      // 30 sn ± 2 sn tolerans (28 - 32 sn veya en az 28 sn dengede)
+      // 30 sn ± 2 sn tolerans (en az 28 sn dengede)
       const okDuration = stats.durationSec >= 28.0;
       if (!okDuration) {
         passed = false;
@@ -105,11 +113,20 @@ export function evaluateTestSession(stats: TestSessionStats): EvaluationResult {
       } else {
         reasons.push(`Mesafe koşulu sağlandı: ${stats.distanceMeters.toFixed(2)} m.`);
       }
+
+      const expectedDir = COMMAND_TO_EXPECTED_DIRECTION[stats.lastCommand];
       if (stats.dominantDirection === 'SABIT') {
         passed = false;
         reasons.push('Geçerli bir yön hareketi tespit edilemedi.');
+      } else if (expectedDir && stats.dominantDirection !== expectedDir) {
+        passed = false;
+        reasons.push(
+          `Yön uyuşmazlığı: Eldiven komutu ${stats.lastCommand} (${expectedDir}), kameradan ölçülen yön ${stats.dominantDirection}.`
+        );
       } else {
-        reasons.push(`Tespit edilen hareket yönü: ${stats.dominantDirection}.`);
+        reasons.push(
+          `Hareket yönü doğrulandı: ${stats.dominantDirection} (komut: ${stats.lastCommand}).`
+        );
       }
       break;
     }
@@ -133,6 +150,18 @@ export function evaluateTestSession(stats: TestSessionStats): EvaluationResult {
     }
 
     case 'INTEGRATED_MISSION': {
+      const okHold = stats.holdSteadySec >= 5.0;
+      if (!okHold) {
+        passed = false;
+        reasons.push(
+          `Hedef/başlangıç dengede bekleme süresi yetersiz: ${stats.holdSteadySec.toFixed(1)} sn (hedef: ≥ 5.0 sn).`
+        );
+      } else {
+        reasons.push(
+          `Dengede bekleme süresi sağlandı: ${stats.holdSteadySec.toFixed(1)} sn (≥ 5.0 sn).`
+        );
+      }
+
       const okCharge = stats.chargingDetectedAtSec !== null;
       if (!okCharge) {
         passed = false;
@@ -142,6 +171,7 @@ export function evaluateTestSession(stats: TestSessionStats): EvaluationResult {
           `Bütünleşik görev sonunda şarj doğrulandı (${stats.chargingDetectedAtSec!.toFixed(1)} sn).`
         );
       }
+
       if (stats.medicineBoxIntact) {
         reasons.push('İlaç kutusu görev boyunca güvenli biçimde taşındı.');
       }

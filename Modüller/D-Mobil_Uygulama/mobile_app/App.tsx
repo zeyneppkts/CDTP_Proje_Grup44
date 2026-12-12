@@ -13,25 +13,35 @@ import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import {
   MotionDirection,
-  MotionState,
   OFFICIAL_TASKS,
   RobotCommand,
   SealedTestReport,
   TaskId,
   TestReportPayload,
   TestSessionStats,
+  TimelineSample,
 } from './src/types/telemetry';
-import { TelemetryClient, TelemetrySnapshot } from './src/services/telemetryClient';
+import {
+  DemoScenario,
+  TelemetryClient,
+  TelemetrySnapshot,
+} from './src/services/telemetryClient';
 import {
   evaluateTestSession,
   FALL_PITCH_THRESHOLD_DEG,
   inferMotionFromTelemetry,
   MAX_CONNECTION_GAP_MS,
 } from './src/services/taskEvaluator';
-import { sealAndSaveReport } from './src/services/reportService';
+import { loadSavedReports, sealAndSaveReport } from './src/services/reportService';
 import { TelemetryBar } from './src/components/TelemetryBar';
 import { TaskSelector } from './src/components/TaskSelector';
 import { ReportModal } from './src/components/ReportModal';
+import { CameraHudOverlay } from './src/components/CameraHudOverlay';
+import { analyzeBase64JpegFrame } from './src/vision/frameDecoder';
+import {
+  VisualMotionTracker,
+  VisualTrackingState,
+} from './src/vision/motionTracker';
 
 interface ActiveSessionAcc {
   startedAtMs: number;
@@ -39,23 +49,51 @@ interface ActiveSessionAcc {
   maxAbsPitchDeg: number;
   fallDetected: boolean;
   chargingDetectedAtSec: number | null;
+  dockEnteredAtSec: number | null;
+  holdSteadySec: number;
+  lastSteadyCheckMs: number;
+  lastTimelineSec: number;
   sampleCount: number;
   dominantDirection: MotionDirection;
   lastCommand: RobotCommand;
   distanceMeters: number;
   medicineBoxIntact: boolean;
+  timeline: TimelineSample[];
 }
+
+const INITIAL_VISUAL_STATE: VisualTrackingState = {
+  robotVisible: false,
+  dockVisible: false,
+  boxVisible: false,
+  calibrated: false,
+  pxPerCm: 0,
+  distanceMeters: 0,
+  dockDistanceCm: null,
+  dockAligned: false,
+  motionState: 'STATIK_DENGE',
+  direction: 'SABIT',
+  medicineBoxIntact: true,
+  originNormalized: null,
+  markers: [],
+  processingMs: 0,
+};
+
+const MARKER_SIZES_CM = [8, 10, 12];
 
 export default function App() {
   const clientRef = useRef<TelemetryClient>(new TelemetryClient());
+  const trackerRef = useRef<VisualMotionTracker>(new VisualMotionTracker(10.0));
   const cameraRef = useRef<CameraView | null>(null);
   const sessionAccRef = useRef<ActiveSessionAcc | null>(null);
   const recordingPromiseRef = useRef<Promise<{ uri: string } | undefined> | null>(null);
+  const latestPitchRef = useRef<number | null>(null);
+  const visualRef = useRef<VisualTrackingState>(INITIAL_VISUAL_STATE);
+  const visionBusyRef = useRef<boolean>(false);
 
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [micPermission, requestMicPermission] = useMicrophonePermissions();
 
-  const [wsUrl, setWsUrl] = useState('ws://192.168.1.100:8765');
+  const [wsUrl, setWsUrl] = useState('ws://192.168.4.1:8765');
   const [snapshot, setSnapshot] = useState<TelemetrySnapshot>(() =>
     clientRef.current.getSnapshot()
   );
@@ -63,29 +101,43 @@ export default function App() {
   const [isTesting, setIsTesting] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
 
-  // Görsel takip HUD durumu (Faz 3'te ArUco frame processor doğrudan besleyecek)
-  const [motionState, setMotionState] = useState<MotionState>('STATIK_DENGE');
-  const [direction, setDirection] = useState<MotionDirection>('SABIT');
-  const [distanceMeters, setDistanceMeters] = useState(0);
-  const [medicineBoxIntact, setMedicineBoxIntact] = useState(true);
+  const [visionEnabled, setVisionEnabled] = useState(true);
+  const [recordVideo, setRecordVideo] = useState(false);
+  const [markerSizeCm, setMarkerSizeCm] = useState(10);
+  const [visualState, setVisualState] = useState<VisualTrackingState>(INITIAL_VISUAL_STATE);
 
   const [latestReport, setLatestReport] = useState<SealedTestReport | null>(null);
   const [history, setHistory] = useState<SealedTestReport[]>([]);
+
+  // Uygulama açılışında cihazda saklı mühürlü raporları yükle (Ö4.4 kalıcılık)
+  useEffect(() => {
+    loadSavedReports().then((saved) => {
+      if (saved.length > 0) {
+        setHistory(saved);
+      }
+    });
+  }, []);
 
   // Telemetri istemcisine abone ol
   useEffect(() => {
     const client = clientRef.current;
     const unsub = client.subscribe((snap) => {
       setSnapshot(snap);
+      latestPitchRef.current = snap.latest ? snap.latest.pitch_deg : null;
 
       const inferred = inferMotionFromTelemetry(snap.latest);
-      setMotionState(inferred.state);
-      setDirection(inferred.direction);
+      setVisualState((prev) => {
+        const next = prev.robotVisible
+          ? prev
+          : { ...prev, motionState: inferred.state, direction: inferred.direction };
+        visualRef.current = next;
+        return next;
+      });
 
-      // Aktif test oturumu varsa metrikleri biriktir
       const acc = sessionAccRef.current;
       if (acc && snap.latest) {
-        const elapsed = (Date.now() - acc.startedAtMs) / 1000;
+        const nowMs = Date.now();
+        const elapsed = (nowMs - acc.startedAtMs) / 1000;
         const absPitch = Math.abs(snap.latest.pitch_deg);
         acc.sampleCount += 1;
         acc.lastCommand = snap.latest.last_cmd;
@@ -95,16 +147,48 @@ export default function App() {
         if (absPitch >= FALL_PITCH_THRESHOLD_DEG) {
           acc.fallDetected = true;
         }
-        if (inferred.direction !== 'SABIT') {
-          acc.dominantDirection = inferred.direction;
+
+        // Dengede bekleme süresini biriktir (Ö5 5 sn bekleme koşulu)
+        const dtSec = Math.min(1.5, Math.max(0, (nowMs - acc.lastSteadyCheckMs) / 1000));
+        acc.lastSteadyCheckMs = nowMs;
+        if (absPitch < 10.0 && visualRef.current.motionState === 'STATIK_DENGE') {
+          acc.holdSteadySec = Number((acc.holdSteadySec + dtSec).toFixed(2));
         }
+
         if (snap.latest.charging && acc.chargingDetectedAtSec === null) {
-          acc.chargingDetectedAtSec = elapsed;
+          acc.chargingDetectedAtSec =
+            acc.dockEnteredAtSec !== null
+              ? Math.max(0, Number((elapsed - acc.dockEnteredAtSec).toFixed(2)))
+              : Number(elapsed.toFixed(2));
         }
-        // Faz 3 kamera ArUco ölçümü bağlanana kadar ileri/geri simülasyon mesafe kestirimi
-        if (snap.latest.last_cmd === 'FORWARD' || snap.latest.last_cmd === 'BACKWARD') {
-          acc.distanceMeters = Number((acc.distanceMeters + 0.12).toFixed(2));
-          setDistanceMeters(acc.distanceMeters);
+
+        // Demo modunda kamera önünde işaretçi yoksa mesafe/yön simülasyonu sağla
+        // (Gerçek ESP32/PC kabul testinde mesafe yalnızca kameradaki ArUco takibinden gelir)
+        if (snap.demoMode && !visualRef.current.robotVisible) {
+          if (inferred.direction !== 'SABIT') {
+            acc.dominantDirection = inferred.direction;
+          }
+          if (snap.latest.last_cmd === 'FORWARD' || snap.latest.last_cmd === 'BACKWARD') {
+            acc.distanceMeters = Number((acc.distanceMeters + 0.15).toFixed(2));
+            setVisualState((prev) => ({
+              ...prev,
+              distanceMeters: acc.distanceMeters,
+            }));
+          }
+        }
+
+        // 1 Hz zaman damgalı kayıt (timeline)
+        if (elapsed - acc.lastTimelineSec >= 0.95) {
+          acc.lastTimelineSec = elapsed;
+          acc.timeline.push({
+            tSec: Number(elapsed.toFixed(1)),
+            pitchDeg: snap.latest.pitch_deg,
+            charging: snap.latest.charging,
+            distanceMeters: acc.distanceMeters,
+            motionState: visualRef.current.motionState,
+            direction: visualRef.current.direction,
+            lastCommand: snap.latest.last_cmd,
+          });
         }
       }
     });
@@ -114,7 +198,59 @@ export default function App() {
     };
   }, []);
 
-  // Test kronometresi + otomatik bitiş koşulu
+  // Kamera karelerinden periyodik ArUco (DICT_4X4_50) analizi (~2 FPS)
+  useEffect(() => {
+    if (!visionEnabled || !cameraPermission?.granted || Platform.OS === 'web') return;
+    const interval = setInterval(async () => {
+      if (visionBusyRef.current || !cameraRef.current) return;
+      if (isTesting && recordVideo) return;
+
+      visionBusyRef.current = true;
+      try {
+        const photo = await cameraRef.current.takePictureAsync({
+          base64: true,
+          quality: 0.25,
+          shutterSound: false,
+          skipProcessing: true,
+        });
+        if (!photo?.base64) return;
+
+        const detected = analyzeBase64JpegFrame(photo.base64);
+        const nextVisual = trackerRef.current.update(
+          detected.markers,
+          detected.processingMs,
+          latestPitchRef.current
+        );
+        visualRef.current = nextVisual;
+        setVisualState(nextVisual);
+
+        const acc = sessionAccRef.current;
+        if (acc) {
+          const elapsed = (Date.now() - acc.startedAtMs) / 1000;
+          if (nextVisual.robotVisible) {
+            acc.distanceMeters = nextVisual.distanceMeters;
+            if (nextVisual.direction !== 'SABIT') {
+              acc.dominantDirection = nextVisual.direction;
+            }
+          }
+          if (!nextVisual.medicineBoxIntact) {
+            acc.medicineBoxIntact = false;
+          }
+          if (nextVisual.dockAligned && acc.dockEnteredAtSec === null) {
+            acc.dockEnteredAtSec = elapsed;
+          }
+        }
+      } catch {
+        // Geçici kare hatasında sonraki döngüde devam et
+      } finally {
+        visionBusyRef.current = false;
+      }
+    }, 500);
+
+    return () => clearInterval(interval);
+  }, [visionEnabled, cameraPermission?.granted, isTesting, recordVideo]);
+
+  // Test kronometresi + otomatik bitiş koşulları (Statik Denge 30s & Şarj Etme)
   useEffect(() => {
     if (!isTesting) return;
     const timer = setInterval(() => {
@@ -123,8 +259,23 @@ export default function App() {
       const secs = (Date.now() - acc.startedAtMs) / 1000;
       setElapsedSec(secs);
 
-      // Statik Denge için 30 sn otomatik bitiş
+      // Telemetri gelmese bile kamera/kronometre tabanlı 1 Hz zaman damgalı kayıt garantisi
+      if (secs - acc.lastTimelineSec >= 1.0) {
+        acc.lastTimelineSec = secs;
+        acc.timeline.push({
+          tSec: Number(secs.toFixed(1)),
+          pitchDeg: latestPitchRef.current,
+          charging: false,
+          distanceMeters: acc.distanceMeters,
+          motionState: visualRef.current.motionState,
+          direction: visualRef.current.direction,
+          lastCommand: acc.lastCommand,
+        });
+      }
+
       if (selectedTask === 'STATIC_BALANCE' && secs >= 30.0) {
+        stopTest();
+      } else if (selectedTask === 'CHARGING' && acc.chargingDetectedAtSec !== null && secs >= 1.0) {
         stopTest();
       }
     }, 100);
@@ -132,26 +283,52 @@ export default function App() {
   }, [isTesting, selectedTask]);
 
   const handleToggleConnection = () => {
-    if (snapshot.status === 'CONNECTED' || snapshot.status === 'CONNECTING' || snapshot.status === 'TIMEOUT') {
+    if (
+      snapshot.status === 'CONNECTED' ||
+      snapshot.status === 'CONNECTING' ||
+      snapshot.status === 'TIMEOUT'
+    ) {
       clientRef.current.disconnect();
     } else {
       clientRef.current.connect(wsUrl);
     }
   };
 
+  const handleToggleDemo = () => {
+    if (snapshot.demoMode) {
+      clientRef.current.disconnect();
+    } else {
+      clientRef.current.startDemoMode('STATIC');
+    }
+  };
+
+  const handleSelectMarkerSize = (cm: number) => {
+    setMarkerSizeCm(cm);
+    trackerRef.current.setRobotMarkerSizeCm(cm);
+  };
+
+  const handleResetCalibration = () => {
+    trackerRef.current.resetSession();
+    setVisualState((prev) => ({
+      ...prev,
+      distanceMeters: 0,
+      originNormalized: null,
+      medicineBoxIntact: true,
+    }));
+  };
+
   const startTest = async () => {
     if (!cameraPermission?.granted) {
       await requestCameraPermission();
     }
-    if (Platform.OS !== 'web' && !micPermission?.granted) {
+    if (recordVideo && Platform.OS !== 'web' && !micPermission?.granted) {
       await requestMicPermission();
     }
 
     clientRef.current.resetSessionMetrics();
+    trackerRef.current.resetSession();
     const now = Date.now();
     setElapsedSec(0);
-    setDistanceMeters(0);
-    setMedicineBoxIntact(true);
 
     sessionAccRef.current = {
       startedAtMs: now,
@@ -159,17 +336,21 @@ export default function App() {
       maxAbsPitchDeg: 0,
       fallDetected: false,
       chargingDetectedAtSec: null,
+      dockEnteredAtSec: null,
+      holdSteadySec: 0,
+      lastSteadyCheckMs: now,
+      lastTimelineSec: -1,
       sampleCount: 0,
       dominantDirection: 'SABIT',
       lastCommand: snapshot.latest?.last_cmd ?? 'NONE',
       distanceMeters: 0,
       medicineBoxIntact: true,
+      timeline: [],
     };
 
     setIsTesting(true);
 
-    // Eşzamanlı MP4 video kaydını başlat (Web hariç)
-    if (Platform.OS !== 'web' && cameraRef.current) {
+    if (recordVideo && Platform.OS !== 'web' && cameraRef.current) {
       try {
         recordingPromiseRef.current = cameraRef.current.recordAsync({
           maxDuration: 120,
@@ -187,7 +368,7 @@ export default function App() {
     setIsTesting(false);
 
     let videoUri: string | null = null;
-    if (Platform.OS !== 'web' && cameraRef.current && recordingPromiseRef.current) {
+    if (recordVideo && Platform.OS !== 'web' && cameraRef.current && recordingPromiseRef.current) {
       try {
         cameraRef.current.stopRecording();
         const result = await recordingPromiseRef.current;
@@ -208,6 +389,7 @@ export default function App() {
       startedAtIso: acc.startedAtIso,
       endedAtIso: new Date(endMs).toISOString(),
       durationSec: Number(((endMs - acc.startedAtMs) / 1000).toFixed(2)),
+      holdSteadySec: acc.holdSteadySec,
       maxAbsPitchDeg: Number(acc.maxAbsPitchDeg.toFixed(2)),
       fallDetected: acc.fallDetected,
       maxConnectionGapMs: currentSnap.maxGapMs,
@@ -216,15 +398,16 @@ export default function App() {
       distanceMeters: acc.distanceMeters,
       dominantDirection: acc.dominantDirection,
       lastCommand: acc.lastCommand,
-      medicineBoxIntact,
+      medicineBoxIntact: acc.medicineBoxIntact,
       finalBatteryPct: currentSnap.latest?.battery_pct ?? null,
       sampleCount: acc.sampleCount,
       videoUri,
+      timeline: acc.timeline,
     };
 
     const evaluation = evaluateTestSession(stats);
     const payload: TestReportPayload = {
-      schemaVersion: '1.0',
+      schemaVersion: '1.1',
       project: 'YTU-EEF-CDTP-Grup44',
       reportId: `${selectedTask}_${endMs}`,
       taskTitle: taskDef.title,
@@ -244,6 +427,21 @@ export default function App() {
     snapshot.status === 'CONNECTING' ||
     snapshot.status === 'TIMEOUT';
 
+  // Ö5: Son 4 bağımsız Bütünleşik Görev tekrarı
+  const integratedRuns = history
+    .filter((r) => r.payload.stats.taskId === 'INTEGRATED_MISSION')
+    .slice(0, 4)
+    .reverse();
+  const integratedScore = integratedRuns.filter((r) => r.payload.passed).length * 5;
+
+  const demoButtons: { label: string; scenario: DemoScenario }[] = [
+    { label: 'Statik', scenario: 'STATIC' },
+    { label: 'İleri', scenario: 'FORWARD' },
+    { label: 'Şarj', scenario: 'CHARGING' },
+    { label: 'Devrilme', scenario: 'FALL' },
+    { label: 'Kopma >2s', scenario: 'DROP_LINK' },
+  ];
+
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar style="light" />
@@ -251,7 +449,7 @@ export default function App() {
         <View style={styles.header}>
           <Text style={styles.appTitle}>CDTP Grup 44 — Modül D</Text>
           <Text style={styles.appSub}>
-            Görsel İzleme & Otomatik Değerlendirme (Salt Okunur)
+            ArUco Görsel Takip & Otomatik Değerlendirme (Salt Okunur)
           </Text>
         </View>
 
@@ -280,22 +478,62 @@ export default function App() {
           </TouchableOpacity>
         </View>
 
+        {/* Hızlı Profil & Demo Seçici */}
+        <View style={styles.presetRow}>
+          <TouchableOpacity
+            style={styles.presetChip}
+            disabled={isConnectedOrActive}
+            onPress={() => setWsUrl('ws://192.168.4.1:8765')}
+          >
+            <Text style={styles.presetText}>ESP32 SoftAP</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.presetChip}
+            disabled={isConnectedOrActive}
+            onPress={() => setWsUrl('ws://10.115.12.46:8765')}
+          >
+            <Text style={styles.presetText}>PC Simülatör</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.presetChip, snapshot.demoMode && styles.presetChipDemo]}
+            onPress={handleToggleDemo}
+          >
+            <Text style={styles.presetText}>
+              {snapshot.demoMode ? 'Demo: AÇIK' : 'Demo Modu'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {snapshot.demoMode ? (
+          <View style={styles.demoBar}>
+            {demoButtons.map((btn) => (
+              <TouchableOpacity
+                key={btn.scenario}
+                style={styles.demoBtn}
+                onPress={() => clientRef.current.setDemoScenario(btn.scenario)}
+              >
+                <Text style={styles.demoBtnText}>{btn.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
+
         {/* Canlı Telemetri Paneli (Ö4.1) */}
         <TelemetryBar snapshot={snapshot} />
 
-        {/* Kamera İzleme ve HUD Paneli (Ö4.2) */}
+        {/* Kamera İzleme ve ArUco HUD Paneli (Ö4.2) */}
         <View style={styles.cameraContainer}>
           {cameraPermission?.granted ? (
             <CameraView
               ref={cameraRef}
               style={styles.camera}
               facing="back"
-              mode="video"
+              mode={recordVideo ? 'video' : 'picture'}
             />
           ) : (
             <View style={styles.cameraPlaceholder}>
               <Text style={styles.placeholderText}>
-                Sabit kamera takibi için kamera izni gereklidir.
+                Sabit kamera ArUco takibi için kamera izni gereklidir.
               </Text>
               <TouchableOpacity
                 style={styles.permBtn}
@@ -306,19 +544,54 @@ export default function App() {
             </View>
           )}
 
-          {/* Canlı HUD Katmanı */}
-          <View style={styles.hudOverlay}>
-            <View style={styles.hudTop}>
-              <Text style={styles.hudChip}>
-                {isTesting ? `● KAYIT ${elapsedSec.toFixed(1)} sn` : 'HAZIR'}
-              </Text>
-              <Text style={styles.hudChip}>Mesafe: {distanceMeters.toFixed(2)} m</Text>
-            </View>
-            <View style={styles.hudBottom}>
-              <Text style={styles.hudChip}>Durum: {motionState}</Text>
-              <Text style={styles.hudChip}>Yön: {direction}</Text>
-            </View>
-          </View>
+          <CameraHudOverlay
+            visual={visualState}
+            isTesting={isTesting}
+            elapsedSec={elapsedSec}
+            visionActive={visionEnabled && Boolean(cameraPermission?.granted)}
+          />
+        </View>
+
+        {/* Kamera & Kalibrasyon Araç Çubuğu */}
+        <View style={styles.visionToolbar}>
+          <TouchableOpacity
+            style={[styles.toolChip, visionEnabled && styles.toolChipActive]}
+            onPress={() => setVisionEnabled((v) => !v)}
+            disabled={isTesting}
+          >
+            <Text style={styles.toolChipText}>
+              ArUco: {visionEnabled ? 'AÇIK' : 'KAPALI'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.toolChip, recordVideo && styles.toolChipActive]}
+            onPress={() => setRecordVideo((r) => !r)}
+            disabled={isTesting}
+          >
+            <Text style={styles.toolChipText}>
+              MP4: {recordVideo ? 'AÇIK' : 'KAPALI'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.toolChip}
+            onPress={() => {
+              const idx = MARKER_SIZES_CM.indexOf(markerSizeCm);
+              handleSelectMarkerSize(MARKER_SIZES_CM[(idx + 1) % MARKER_SIZES_CM.length]);
+            }}
+            disabled={isTesting}
+          >
+            <Text style={styles.toolChipText}>ID0: {markerSizeCm} cm</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.toolChip}
+            onPress={handleResetCalibration}
+            disabled={isTesting}
+          >
+            <Text style={styles.toolChipText}>Sıfırla</Text>
+          </TouchableOpacity>
         </View>
 
         {/* Görev Seçimi (Ö4.3) */}
@@ -329,6 +602,39 @@ export default function App() {
           onSelect={setSelectedTask}
         />
 
+        {/* Ö5 Bütünleşik Görev 4x5 Puanlık Seri Takip Paneli */}
+        {selectedTask === 'INTEGRATED_MISSION' ? (
+          <View style={styles.seriesBox}>
+            <View style={styles.seriesHeader}>
+              <Text style={styles.sectionHeader}>Ö5 Seri Takibi (4 Bağımsız Tekrar)</Text>
+              <Text style={styles.seriesScore}>{integratedScore} / 20 Puan</Text>
+            </View>
+            <View style={styles.seriesRow}>
+              {[0, 1, 2, 3].map((slot) => {
+                const run = integratedRuns[slot];
+                const bg = !run
+                  ? '#0F172A'
+                  : run.payload.passed
+                  ? '#14532D'
+                  : '#7F1D1D';
+                return (
+                  <TouchableOpacity
+                    key={slot}
+                    disabled={!run}
+                    onPress={() => run && setLatestReport(run)}
+                    style={[styles.seriesSlot, { backgroundColor: bg }]}
+                  >
+                    <Text style={styles.seriesSlotTitle}>#{slot + 1}</Text>
+                    <Text style={styles.seriesSlotStatus}>
+                      {!run ? 'Bekliyor' : run.payload.passed ? 'GEÇTİ (5)' : 'KALDI (0)'}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
         {/* Test Başlat / Bitir Kontrolü */}
         <TouchableOpacity
           style={[
@@ -338,17 +644,17 @@ export default function App() {
           onPress={isTesting ? stopTest : startTest}
         >
           <Text style={styles.primaryBtnText}>
-            {isTesting ? 'TESTİ BİTİR VE RAPORLA' : 'TESTİ BAŞLAT (KAYIT + ÖLÇÜM)'}
+            {isTesting ? 'TESTİ BİTİR VE RAPORLA' : 'TESTİ BAŞLAT (ÖLÇÜM + RAPOR)'}
           </Text>
         </TouchableOpacity>
 
-        {/* Önceki Mühürlü Raporlar (Ö4.4) */}
+        {/* Kalıcı Mühürlü Rapor Geçmişi (Ö4.4) */}
         {history.length > 0 ? (
           <View style={styles.historyBox}>
             <Text style={styles.sectionHeader}>
               Kaydedilen Değiştirilemez Raporlar ({history.length})
             </Text>
-            {history.map((item) => (
+            {history.slice(0, 10).map((item) => (
               <TouchableOpacity
                 key={item.payload.reportId}
                 style={styles.historyRow}
@@ -383,7 +689,7 @@ const styles = StyleSheet.create({
   },
   scroll: {
     padding: 14,
-    gap: 12,
+    gap: 10,
   },
   header: {
     marginTop: 4,
@@ -422,8 +728,48 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 13,
   },
+  presetRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  presetChip: {
+    flex: 1,
+    backgroundColor: '#0F172A',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 8,
+    paddingVertical: 6,
+    alignItems: 'center',
+  },
+  presetChipDemo: {
+    borderColor: '#F59E0B',
+    backgroundColor: '#451A03',
+  },
+  presetText: {
+    color: '#CBD5E1',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  demoBar: {
+    flexDirection: 'row',
+    gap: 5,
+  },
+  demoBtn: {
+    flex: 1,
+    backgroundColor: '#1E293B',
+    borderColor: '#F59E0B',
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingVertical: 6,
+    alignItems: 'center',
+  },
+  demoBtnText: {
+    color: '#FDE68A',
+    fontSize: 10,
+    fontWeight: '700',
+  },
   cameraContainer: {
-    height: 230,
+    height: 240,
     borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: '#0F172A',
@@ -451,38 +797,73 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 8,
   },
-  hudOverlay: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    justifyContent: 'space-between',
-    padding: 10,
-    pointerEvents: 'none',
-  },
-  hudTop: {
+  visionToolbar: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: 6,
   },
-  hudBottom: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  toolChip: {
+    flex: 1,
+    backgroundColor: '#1E293B',
+    borderRadius: 8,
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#334155',
   },
-  hudChip: {
-    backgroundColor: 'rgba(2, 6, 23, 0.72)',
-    color: '#F8FAFC',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    fontSize: 11,
+  toolChipActive: {
+    borderColor: '#22C55E',
+    backgroundColor: '#052E16',
+  },
+  toolChipText: {
+    color: '#E2E8F0',
+    fontSize: 10,
     fontWeight: '700',
-    overflow: 'hidden',
   },
   sectionHeader: {
     color: '#CBD5E1',
     fontSize: 13,
     fontWeight: '800',
+  },
+  seriesBox: {
+    backgroundColor: '#1E293B',
+    borderRadius: 10,
+    padding: 10,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  seriesHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  seriesScore: {
+    color: '#38BDF8',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  seriesRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  seriesSlot: {
+    flex: 1,
+    borderRadius: 8,
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  seriesSlotTitle: {
+    color: '#94A3B8',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  seriesSlotStatus: {
+    color: '#F8FAFC',
+    fontSize: 10,
+    fontWeight: '800',
+    marginTop: 2,
   },
   primaryBtn: {
     paddingVertical: 15,

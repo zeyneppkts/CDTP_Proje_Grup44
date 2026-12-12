@@ -1,0 +1,67 @@
+{
+  "payload": {
+    "schemaVersion": "1.1",
+    "project": "YTU-EEF-CDTP-Grup44",
+    "reportId": "INTEGRATED_MISSION_1796890200000",
+    "taskTitle": "Bütünleşik Görev",
+    "moduleCode": "Modül E",
+    "stats": {
+      "taskId": "INTEGRATED_MISSION",
+      "startedAtIso": "2026-12-10T08:10:00.000Z",
+      "endedAtIso": "2026-12-10T08:10:28.400Z",
+      "durationSec": 28.4,
+      "holdSteadySec": 6.2,
+      "maxAbsPitchDeg": 4.8,
+      "fallDetected": false,
+      "maxConnectionGapMs": 515,
+      "connectionViolated": false,
+      "chargingDetectedAtSec": 25.1,
+      "distanceMeters": 1.04,
+      "dominantDirection": "ILERI",
+      "lastCommand": "FORWARD",
+      "medicineBoxIntact": true,
+      "finalBatteryPct": 87.5,
+      "sampleCount": 56,
+      "videoUri": null,
+      "timeline": [
+        {
+          "tSec": 1.0,
+          "pitchDeg": 0.8,
+          "charging": false,
+          "distanceMeters": 0.0,
+          "motionState": "STATIK_DENGE",
+          "direction": "SABIT",
+          "lastCommand": "STOP"
+        },
+        {
+          "tSec": 10.0,
+          "pitchDeg": 3.6,
+          "charging": false,
+          "distanceMeters": 0.62,
+          "motionState": "HAREKET_EDIYOR",
+          "direction": "ILERI",
+          "lastCommand": "FORWARD"
+        },
+        {
+          "tSec": 25.1,
+          "pitchDeg": 0.2,
+          "charging": true,
+          "distanceMeters": 1.04,
+          "motionState": "STATIK_DENGE",
+          "direction": "SABIT",
+          "lastCommand": "STOP"
+        }
+      ]
+    },
+    "passed": true,
+    "reasons": [
+      "Kablosuz bağlantı kararlı (maks kesinti: 0.52 sn <= 2.0 sn).",
+      "Aktif denge korundu (maks eğim: 4.8°).",
+      "Dengede bekleme süresi sağlandı: 6.2 sn (>= 5.0 sn).",
+      "Bütünleşik görev sonunda şarj doğrulandı (25.1 sn).",
+      "İlaç kutusu görev boyunca güvenli biçimde taşındı."
+    ]
+  },
+  "sha256": "d2fe296e745176830c6f60ec88d6b712b9698fdf74bde5a13d782a75bf2ebc2e",
+  "sealedAtIso": "2026-12-10T08:10:28.500Z"
+}
