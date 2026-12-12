@@ -1,0 +1,59 @@
+# ÇDTP Denge Robotu – Elektrik Alışveriş Listesi
+
+## Meon Robotik
+
+| Ürün | Link | Neden |
+|---|---|---|
+| Namiki 22CL-3501PG Enkoderli DC Motor (3 adet) | [Link](https://www.meonotomasyon.com/urun/namiki-22cl-3501pg-12-volt-100-rpm-enkoderli-reduktorlu-dc-motor) | Denge için yüksek torklu, enkoderli tahrik motoru; biri yedek. |
+
+## Robotistan
+
+| Ürün | Link | Neden |
+|---|---|---|
+| TB6612FNG Motor Sürücü (2 adet) | [Link](https://www.robotistan.com/tb6612fng-step-motor-surucu-dc-motor-sucuru) | Her motoru kanalları paralel bağlanmış ayrı bir sürücüyle sürmek için. |
+| Raspberry Pi Pico H (1 adet) | [Link](https://www.robotistan.com/raspberry-pi-pico-h-2) | Enkoder okuma, PWM üretimi ve pil ölçümü için G/Ç işlemcisi. |
+| BMS 40A 3S Lityum Pil Koruma Kartı (1 adet) | [Link](https://www.robotistan.com/40a-pil-koruma-karti) | Pil paketini aşırı şarj, aşırı deşarj ve kısa devreye karşı korumak için. |
+| XL4005 5A Voltaj Düşürücü (1 adet) | [Link](https://www.robotistan.com/xl4005-ayarlanabilir-voltaj-dusurucu) | Orange Pi, Pico ve sensörler için pilden 5 V üretmek için. |
+| 5×20 mm 10 A Cam Sigorta (5 adet) | [Link](https://www.robotistan.com/5x20mm-23) | Ana güç hattını korumak için. |
+| 5×20 mm 5 A Cam Sigorta (5 adet) | [Link](https://www.robotistan.com/5x20mm-18) | Motor ana hattını korumak için. |
+| 5×20 mm 3 A Cam Sigorta (5 adet) | [Link](https://www.robotistan.com/5x20mm-16) | Şarj hattını korumak için. |
+| Sigorta Yuvası 5×20 mm 90° PCB (3 adet) | [Link](https://www.robotistan.com/sigorta-yuvasi-5x20mm-90-pcb-montaj) | Üç sigortayı karta takmak için. |
+| KCD4 Işıklı Anahtar 10A (2 adet) | [Link](https://www.robotistan.com/kcd4-genis-isikli-anahtar-yesil-10a) | Ana güç kesme ve motor durdurma anahtarı için. |
+| 18 AWG Silikon Kablo 1 m Kırmızı + Siyah (2 adet) | [Link](https://www.robotistan.com/18-awg-1-metre-siyah-ve-kirmizi-silikon-kablo) | Pil, motor ve güç hatlarının kablolaması için. |
+| Renkli Makaron Seti 328 Adet (1 adet) | [Link](https://www.robotistan.com/328-adet-renkli-makaron) | Lehim ve kablo eklerini yalıtmak için. |
+| KF2EDGR-5.08 2'li Klemens (6 adet) | [Link](https://www.robotistan.com/kf2edgr-508-2p) | Güç ve motor kablolarını karta sökülebilir bağlamak için. |
+| 5 mm Kırmızı LED Paketi (1 adet) | [Link](https://www.robotistan.com/5mm-kirmizi-led-paketi-10-adet) | "Şarj oluyor" göstergesi için. |
+| 5 mm Yeşil LED Paketi (1 adet) | [Link](https://www.robotistan.com/5mm-yesil-led-paketi-10-adet) | "Şarj doldu" göstergesi için. |
+| 1/4 W 100 Ω Direnç Paketi (1 adet) | [Link](https://www.robotistan.com/14w-100r-direnc-paketi-10-adet) | IR LED akımını sınırlamak ve IR alıcı beslemesini filtrelemek için. |
+| 1/4 W 1 kΩ Direnç Paketi (1 adet) | [Link](https://www.robotistan.com/14w-1k-direnc-paketi-10-adet) | LED, optokuplör ve transistör akım dirençleri için. |
+| 1/4 W 10 kΩ Direnç Paketi (1 adet) | [Link](https://www.robotistan.com/14w-10k-direnc-paketi-10-adet) | Pil gerilim bölücüsünün alt kolu için. |
+| 1/4 W 100 kΩ Direnç Paketi (1 adet) | [Link](https://www.robotistan.com/14w-100k-direnc-paketi-10-adet) | Pil gerilim bölücüsünün üst kolu için. |
+| 100 nF Seramik Kondansatör Paketi (2 adet) | [Link](https://www.robotistan.com/100nf-seramik-kondansator-paketi-10-adet) | Sürücü, Pico ve sensör beslemelerinin dekuplajı ve ADC filtresi için. |
+| 38 kHz IR Alıcı AA3P TK19 (3 adet) | [Link](https://www.robotistan.com/38-khz-ir-alici-aa3p-tk19) | Robotun şarj istasyonunun IR vericisini algılaması için. |
+| Arduino Nano CH340 (1 adet) | [Link](https://www.robotistan.com/arduino-tabanli-nano-gelistirme-karti-ch340) | İstasyondaki IR vericiyi kodlu darbelerle sürmek için. |
+| 2N2222A Transistör (2 adet) | [Link](https://www.robotistan.com/2n2222-npn-transistor) | İstasyondaki IR LED'leri sürmek için. |
+| Klemens Çıkışlı DC Dişi Barrel Jack (1 adet) | [Link](https://www.robotistan.com/klemens-cikisli-dc-female-barrel-jack-dc-female-barrel-to-wire-jack) | İstasyon adaptörünü kablosunu kesmeden bağlamak için. |
+| 40 Pin Dişi-Dişi Jumper Kablo (1 adet) | [Link](https://www.robotistan.com/40-pin-ayrilabilen-disi-disi-f-f-jumper-kablo-200-mm) | Kartlar arası sinyal ve Orange Pi besleme bağlantıları için. |
+| 40 Pin Dişi-Erkek Jumper Kablo (1 adet) | [Link](https://www.robotistan.com/40-pin-ayrilabilen-disi-erkek-m-f-jumper-kablo-200-mm) | Header'lar ile modüller arası sinyal bağlantıları için. |
+| 10 Pin Dişi Header (4 adet) | [Link](https://www.robotistan.com/10-pin-disi-header) | Pico'yu karta soketli takmak için. |
+| 8 Pin Dişi Header (4 adet) | [Link](https://www.robotistan.com/8-pin-disi-header) | TB6612 sürücüleri karta soketli takmak için. |
+
+## Direnc.net
+
+| Ürün | Link | Neden |
+|---|---|---|
+| XT60 Erkek + Dişi Konnektör Takımı (1 adet) | [Link](https://www.direnc.net/xt60-plug-60a-li-po-konnektor) | Pil paketini robota sökülebilir ve kutuplu bağlamak için. |
+| 5V 5A 25W Adaptör MRW-2505 (1 adet) | [Link](https://www.direnc.net/priz-tipi-5v-5a-25w-adaptor-mrw-2505) | Şarj istasyonunu ve robottaki şarj modülünü beslemek için. |
+| PC817 Optokuplör (2 adet) | [Link](https://www.direnc.net/pc817-device-specification-for-photocoupler) | Şarj modülünün durum sinyalini Pico'ya yalıtarak aktarmak için. |
+| 1N5819 Schottky Diyot (2 adet) | [Link](https://www.direnc.net/1n5819-1a-40v-schottky-rectifier-mic) | USB takılıyken Pico'nun robotun 5 V hattını beslemesini önlemek için. |
+| 1000 µF 16 V Kondansatör (1 adet) | [Link](https://www.direnc.net/1000uf-16v-kondansator-10x13mm) | 5 V hattındaki ani yük değişimlerini karşılamak için. |
+| 470 µF 25 V Kondansatör (2 adet) | [Link](https://www.direnc.net/470uf25v) | Motor sürücülerinin beslemesindeki dalgalanmayı bastırmak için. |
+| 12×12 Delikli Plaket (1 adet) | [Link](https://www.direnc.net/12x12-delikli-plaket) | Güç dağıtım ve kontrol kartını kurmak için. |
+| LTE-4206 940 nm IR LED (4 adet) | [Link](https://www.direnc.net/lte-4206-3mm-940nm-infrared-led) | Şarj istasyonunun IR vericisi için; biri yedek. |
+
+## Motorobit
+
+| Ürün | Link | Neden |
+|---|---|---|
+| 3S 12.6V 4A Li-ion Şarj Devresi (1 adet) | [Link](https://www.motorobit.com/3s-126v-4a-li-ion-lipo-pil-sarj-devresi) | Robot istasyona yanaşınca pili otomatik şarj etmek için. |
+| 4 Pin 13,5 mm Pogo Pin Manyetik Konnektör Takımı (1 adet) | [Link](https://www.motorobit.com/4-pin-135mm-pogo-pin-manyetik-konnektor-takimi) | Robot ile istasyon arasında kendiliğinden hizalanan şarj teması için. |
