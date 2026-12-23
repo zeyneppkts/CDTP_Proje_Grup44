@@ -3,6 +3,7 @@ import {
   Platform,
   SafeAreaView,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -91,6 +92,7 @@ export default function App() {
   const latestPitchRef = useRef<number | null>(null);
   const visualRef = useRef<VisualTrackingState>(INITIAL_VISUAL_STATE);
   const visionBusyRef = useRef<boolean>(false);
+  const demoTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [micPermission, requestMicPermission] = useMicrophonePermissions();
@@ -107,6 +109,8 @@ export default function App() {
   const [visionEnabled, setVisionEnabled] = useState(true);
   const [recordVideo, setRecordVideo] = useState(false);
   const [markerSizeCm, setMarkerSizeCm] = useState(10);
+  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
+  const [visionDebug, setVisionDebug] = useState<string | null>(null);
   const [visualState, setVisualState] = useState<VisualTrackingState>(INITIAL_VISUAL_STATE);
 
   const [latestReport, setLatestReport] = useState<SealedTestReport | null>(null);
@@ -127,13 +131,14 @@ export default function App() {
       latestPitchRef.current = snap.latest ? snap.latest.pitch_deg : null;
 
       const inferred = inferMotionFromTelemetry(snap.latest);
-      setVisualState((prev) => {
-        const next = prev.robotVisible
-          ? prev
-          : { ...prev, motionState: inferred.state, direction: inferred.direction };
-        visualRef.current = next;
-        return next;
-      });
+      if (!visualRef.current.robotVisible) {
+        visualRef.current = {
+          ...visualRef.current,
+          motionState: inferred.state,
+          direction: inferred.direction,
+        };
+        setVisualState(visualRef.current);
+      }
 
       const acc = sessionAccRef.current;
       if (acc && snap.latest) {
@@ -141,7 +146,11 @@ export default function App() {
         const elapsed = (nowMs - acc.startedAtMs) / 1000;
         const absPitch = Math.abs(snap.latest.pitch_deg);
         acc.sampleCount += 1;
-        acc.lastCommand = snap.latest.last_cmd;
+        if (snap.latest.last_cmd !== 'STOP' && snap.latest.last_cmd !== 'NONE') {
+          acc.lastCommand = snap.latest.last_cmd;
+        } else if (acc.lastCommand === 'NONE') {
+          acc.lastCommand = snap.latest.last_cmd;
+        }
         if (absPitch > acc.maxAbsPitchDeg) {
           acc.maxAbsPitchDeg = absPitch;
         }
@@ -166,12 +175,16 @@ export default function App() {
           if (inferred.direction !== 'SABIT') {
             acc.dominantDirection = inferred.direction;
           }
-          if (snap.latest.last_cmd === 'FORWARD' || snap.latest.last_cmd === 'BACKWARD') {
-            acc.distanceMeters = Number((acc.distanceMeters + 0.15).toFixed(2));
-            setVisualState((prev) => ({
-              ...prev,
+          if (
+            (snap.latest.last_cmd === 'FORWARD' || snap.latest.last_cmd === 'BACKWARD') &&
+            acc.distanceMeters < 1.0
+          ) {
+            acc.distanceMeters = Number(Math.min(1.0, acc.distanceMeters + 0.125).toFixed(2));
+            visualRef.current = {
+              ...visualRef.current,
               distanceMeters: acc.distanceMeters,
-            }));
+            };
+            setVisualState(visualRef.current);
           }
         }
 
@@ -214,6 +227,9 @@ export default function App() {
         if (!photo?.base64) return;
 
         const detected = analyzeBase64JpegFrame(photo.base64);
+        setVisionDebug(
+          `${photo.width}x${photo.height} · ${detected.markers.length} işaretçi · ${detected.processingMs} ms`
+        );
         const nextVisual = trackerRef.current.update(
           detected.markers,
           detected.processingMs,
@@ -238,12 +254,13 @@ export default function App() {
             acc.dockEnteredAtSec = elapsed;
           }
         }
-      } catch {
-        // Geçici kare hatasında sonraki döngüde devam et
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setVisionDebug(`Kare hatası: ${msg.slice(0, 48)}`);
       } finally {
         visionBusyRef.current = false;
       }
-    }, 650);
+    }, 1000);
 
     return () => clearInterval(interval);
   }, [visionEnabled, cameraPermission?.granted, isTesting, recordVideo, activeTab]);
@@ -277,6 +294,27 @@ export default function App() {
     }, 100);
     return () => clearInterval(timer);
   }, [isTesting, selectedTask]);
+
+  const handleCameraReady = async () => {
+    if (!cameraRef.current || Platform.OS === 'web') return;
+    try {
+      const sizes = await cameraRef.current.getAvailablePictureSizesAsync();
+      // Hızlı JPEG çözümleme ve sıfır WebSocket gecikmesi için 640x480 (~0.3 MP) hedefle
+      const parsed = sizes
+        .map((s) => {
+          const [w, h] = s.split('x').map(Number);
+          return { raw: s, w: w || 0, h: h || 0, area: (w || 0) * (h || 0) };
+        })
+        .filter((x) => Math.min(x.w, x.h) >= 320)
+        .sort((a, b) => a.area - b.area);
+
+      if (parsed.length > 0) {
+        setPictureSize(parsed[0].raw);
+      }
+    } catch {
+      // Desteklemeyen cihazlarda varsayılan çözünürlük kullanılır
+    }
+  };
 
   const handleToggleConnection = () => {
     if (
@@ -347,6 +385,31 @@ export default function App() {
 
     setIsTesting(true);
 
+    // Yalnızca Demo Modu açıkken seçilen görevin sanal robot akışını başlat
+    demoTimersRef.current.forEach(clearTimeout);
+    demoTimersRef.current = [];
+    if (clientRef.current.getSnapshot().demoMode) {
+      if (selectedTask === 'STATIC_BALANCE') {
+        clientRef.current.setDemoScenario('STATIC');
+      } else if (selectedTask === 'ROBOT_NAVIGATION') {
+        clientRef.current.setDemoScenario('FORWARD');
+        demoTimersRef.current.push(
+          setTimeout(() => clientRef.current.setDemoScenario('STATIC'), 4200)
+        );
+      } else if (selectedTask === 'CHARGING') {
+        clientRef.current.setDemoScenario('STATIC');
+        demoTimersRef.current.push(
+          setTimeout(() => clientRef.current.setDemoScenario('CHARGING'), 2000)
+        );
+      } else if (selectedTask === 'INTEGRATED_MISSION') {
+        clientRef.current.setDemoScenario('STATIC');
+        demoTimersRef.current.push(
+          setTimeout(() => clientRef.current.setDemoScenario('FORWARD'), 6000),
+          setTimeout(() => clientRef.current.setDemoScenario('CHARGING'), 10500)
+        );
+      }
+    }
+
     if (recordVideo && Platform.OS !== 'web' && cameraRef.current) {
       try {
         recordingPromiseRef.current = cameraRef.current.recordAsync({
@@ -359,6 +422,8 @@ export default function App() {
   };
 
   const stopTest = async () => {
+    demoTimersRef.current.forEach(clearTimeout);
+    demoTimersRef.current = [];
     const acc = sessionAccRef.current;
     if (!acc) return;
     sessionAccRef.current = null;
@@ -494,6 +559,9 @@ export default function App() {
                 facing="back"
                 flash="off"
                 animateShutter={false}
+                videoQuality="720p"
+                pictureSize={pictureSize}
+                onCameraReady={handleCameraReady}
                 mode={recordVideo ? 'video' : 'picture'}
               />
             ) : (
@@ -515,6 +583,7 @@ export default function App() {
               isTesting={isTesting}
               elapsedSec={elapsedSec}
               visionActive={visionEnabled && Boolean(cameraPermission?.granted)}
+              visionDebug={visionDebug}
             />
           </View>
 
@@ -525,7 +594,11 @@ export default function App() {
                 <TouchableOpacity
                   key={btn.scenario}
                   style={styles.demoBtn}
-                  onPress={() => clientRef.current.setDemoScenario(btn.scenario)}
+                  onPress={() => {
+                    demoTimersRef.current.forEach(clearTimeout);
+                    demoTimersRef.current = [];
+                    clientRef.current.setDemoScenario(btn.scenario);
+                  }}
                 >
                   <Text style={styles.demoBtnText}>{btn.label}</Text>
                 </TouchableOpacity>
@@ -859,7 +932,7 @@ const styles = StyleSheet.create({
   topBar: {
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 14,
-    paddingTop: 12,
+    paddingTop: Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) + 10 : 12,
     paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
@@ -1209,7 +1282,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E2E8F0',
-    paddingVertical: 12,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'android' ? 18 : 12,
     paddingHorizontal: 8,
   },
   navItem: {

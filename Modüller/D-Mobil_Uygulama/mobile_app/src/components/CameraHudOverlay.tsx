@@ -12,6 +12,7 @@ interface Props {
   isTesting: boolean;
   elapsedSec: number;
   visionActive: boolean;
+  visionDebug?: string | null;
 }
 
 const MARKER_COLORS: Record<number, { border: string; label: string }> = {
@@ -25,6 +26,7 @@ export const CameraHudOverlay: React.FC<Props> = ({
   isTesting,
   elapsedSec,
   visionActive,
+  visionDebug,
 }) => {
   return (
     <View style={styles.overlay} pointerEvents="none">
@@ -92,6 +94,9 @@ export const CameraHudOverlay: React.FC<Props> = ({
             ? `Kalibre: ${visual.pxPerCm} px/cm (${visual.processingMs} ms)`
             : 'Kalibrasyon için ID 0 gösterin'}
         </Text>
+        {visionDebug ? (
+          <Text style={[styles.hudSmall, { color: '#BAE6FD' }]}>{visionDebug}</Text>
+        ) : null}
         <Text
           style={[
             styles.hudSmall,

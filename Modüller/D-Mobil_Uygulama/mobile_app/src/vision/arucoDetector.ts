@@ -278,11 +278,11 @@ function sampleAruco6x6(
   }
 
   // Kontrast yetersizse işaretçi değildir
-  if (maxVal - minVal < 35) return null;
+  if (maxVal - minVal < 25) return null;
 
   const thresh = (minVal + maxVal) * 0.5;
 
-  // Dış 1 hücrelik siyah çerçeveyi doğrula (20 hücrenin en az 18'i siyah olmalı)
+  // Dış 1 hücrelik siyah çerçeveyi doğrula (20 hücrenin en az 16'sı siyah olmalı)
   let darkBorder = 0;
   for (let i = 0; i < 6; i++) {
     if (cellMeans[0][i] < thresh) darkBorder++;
@@ -292,7 +292,7 @@ function sampleAruco6x6(
     if (cellMeans[i][0] < thresh) darkBorder++;
     if (cellMeans[i][5] < thresh) darkBorder++;
   }
-  if (darkBorder < 18) return null;
+  if (darkBorder < 16) return null;
 
   // İç 4x4 veri bitlerini çıkar (1 = beyaz, 0 = siyah)
   const bits: number[][] = Array.from({ length: 4 }, (_, r) =>
@@ -302,7 +302,46 @@ function sampleAruco6x6(
 }
 
 /**
+ * Otsu küresel eşikleme (ekran parlaması veya yüksek kontrastlı kareler için yedek geçiş).
+ */
+function otsuThresholdDark(gray: Uint8Array): Uint8Array {
+  const hist = new Int32Array(256);
+  for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
+
+  const total = gray.length;
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+
+  let sumB = 0;
+  let wB = 0;
+  let maxVar = -1;
+  let threshold = 128;
+
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = total - wB;
+    if (wF === 0) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxVar) {
+      maxVar = between;
+      threshold = t;
+    }
+  }
+
+  const binary = new Uint8Array(gray.length);
+  for (let i = 0; i < gray.length; i++) {
+    binary[i] = gray[i] < threshold ? 1 : 0;
+  }
+  return binary;
+}
+
+/**
  * RGBA görüntü tamponunda DICT_4X4_50 ArUco işaretçilerini tespit eder.
+ * Gerçek kamera fotoğrafları için çift geçişli (Adaptive + Otsu) çalışır.
  */
 export function detectArucoMarkers(
   rgba: Uint8Array,
@@ -311,59 +350,67 @@ export function detectArucoMarkers(
 ): DetectionFrameResult {
   const t0 = Date.now();
   const { gray, width, height } = downsampleToGray(rgba, srcWidth, srcHeight, 320);
-  const binary = adaptiveThresholdDark(gray, width, height, 9, 7);
-  const quads = findCandidateQuads(binary, width, height);
 
   const byId = new Map<number, DetectedMarker>();
 
-  for (const quad of quads) {
-    const bits = sampleAruco6x6(gray, width, height, quad);
-    if (!bits) continue;
+  const runPass = (binary: Uint8Array) => {
+    const quads = findCandidateQuads(binary, width, height);
+    for (const quad of quads) {
+      const bits = sampleAruco6x6(gray, width, height, quad);
+      if (!bits) continue;
 
-    const match = matchAruco4x4(bits, 1);
-    if (!match) continue;
+      const match = matchAruco4x4(bits, 1);
+      if (!match) continue;
 
-    // Köşeleri eşleşen dönüş yönüne göre hizala
-    const shift = (4 - match.rotationSteps) % 4;
-    const rotated: [Point2D, Point2D, Point2D, Point2D] = [
-      quad[shift % 4],
-      quad[(shift + 1) % 4],
-      quad[(shift + 2) % 4],
-      quad[(shift + 3) % 4],
-    ];
+      const shift = (4 - match.rotationSteps) % 4;
+      const rotated: [Point2D, Point2D, Point2D, Point2D] = [
+        quad[shift % 4],
+        quad[(shift + 1) % 4],
+        quad[(shift + 2) % 4],
+        quad[(shift + 3) % 4],
+      ];
 
-    const cx = (rotated[0].x + rotated[1].x + rotated[2].x + rotated[3].x) / 4;
-    const cy = (rotated[0].y + rotated[1].y + rotated[2].y + rotated[3].y) / 4;
-    const edges = [0, 1, 2, 3].map((i) => {
-      const a = rotated[i];
-      const b = rotated[(i + 1) % 4];
-      return Math.hypot(b.x - a.x, b.y - a.y);
-    });
-    const sidePx = (edges[0] + edges[1] + edges[2] + edges[3]) / 4;
-    const angleDeg =
-      (Math.atan2(rotated[1].y - rotated[0].y, rotated[1].x - rotated[0].x) * 180) /
-      Math.PI;
+      const cx = (rotated[0].x + rotated[1].x + rotated[2].x + rotated[3].x) / 4;
+      const cy = (rotated[0].y + rotated[1].y + rotated[2].y + rotated[3].y) / 4;
+      const edges = [0, 1, 2, 3].map((i) => {
+        const a = rotated[i];
+        const b = rotated[(i + 1) % 4];
+        return Math.hypot(b.x - a.x, b.y - a.y);
+      });
+      const sidePx = (edges[0] + edges[1] + edges[2] + edges[3]) / 4;
+      const angleDeg =
+        (Math.atan2(rotated[1].y - rotated[0].y, rotated[1].x - rotated[0].x) * 180) /
+        Math.PI;
 
-    const marker: DetectedMarker = {
-      id: match.id,
-      corners: rotated,
-      normalizedCorners: [
-        { x: rotated[0].x / width, y: rotated[0].y / height },
-        { x: rotated[1].x / width, y: rotated[1].y / height },
-        { x: rotated[2].x / width, y: rotated[2].y / height },
-        { x: rotated[3].x / width, y: rotated[3].y / height },
-      ],
-      center: { x: cx, y: cy },
-      normalizedCenter: { x: cx / width, y: cy / height },
-      sidePx,
-      angleDeg,
-      hamming: match.hamming,
-    };
+      const marker: DetectedMarker = {
+        id: match.id,
+        corners: rotated,
+        normalizedCorners: [
+          { x: rotated[0].x / width, y: rotated[0].y / height },
+          { x: rotated[1].x / width, y: rotated[1].y / height },
+          { x: rotated[2].x / width, y: rotated[2].y / height },
+          { x: rotated[3].x / width, y: rotated[3].y / height },
+        ],
+        center: { x: cx, y: cy },
+        normalizedCenter: { x: cx / width, y: cy / height },
+        sidePx,
+        angleDeg,
+        hamming: match.hamming,
+      };
 
-    const existing = byId.get(match.id);
-    if (!existing || marker.hamming < existing.hamming || marker.sidePx > existing.sidePx) {
-      byId.set(match.id, marker);
+      const existing = byId.get(match.id);
+      if (!existing || marker.hamming < existing.hamming || marker.sidePx > existing.sidePx) {
+        byId.set(match.id, marker);
+      }
     }
+  };
+
+  // 1. Geçiş: Geniş pencereli yerel uyarlanabilir eşikleme (gölge/ışık değişimleri)
+  runPass(adaptiveThresholdDark(gray, width, height, 18, 6));
+
+  // 2. Geçiş: İşaretçi bulunamadıysa küresel Otsu eşikleme (ekran/parlak kâğıt)
+  if (byId.size === 0) {
+    runPass(otsuThresholdDark(gray));
   }
 
   return {
