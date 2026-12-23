@@ -24,7 +24,11 @@ export const TaskSelector: React.FC<Props> = ({ selectedTask, disabled, onSelect
               disabled && styles.cardDisabled,
             ]}
           >
-            <Text style={styles.moduleTag}>{task.moduleCode}</Text>
+            <View style={[styles.modulePill, active && styles.modulePillActive]}>
+              <Text style={[styles.moduleTag, active && styles.moduleTagActive]}>
+                {task.moduleCode}
+              </Text>
+            </View>
             <Text style={[styles.title, active && styles.titleActive]}>{task.title}</Text>
             <Text style={styles.metric} numberOfLines={2}>
               {task.metricSummary}
@@ -40,40 +44,59 @@ const styles = StyleSheet.create({
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 10,
   },
   card: {
-    width: '48.5%',
-    backgroundColor: '#1E293B',
-    borderRadius: 10,
-    padding: 10,
+    width: '48.2%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 12,
     borderWidth: 1.5,
-    borderColor: '#334155',
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   cardActive: {
-    borderColor: '#38BDF8',
-    backgroundColor: '#0C4A6E',
+    borderColor: '#DC2626',
+    backgroundColor: '#FEF2F2',
   },
   cardDisabled: {
     opacity: 0.55,
   },
+  modulePill: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#F0FDFA',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    marginBottom: 6,
+  },
+  modulePillActive: {
+    backgroundColor: '#DC2626',
+  },
   moduleTag: {
-    color: '#38BDF8',
+    color: '#0D9488',
     fontSize: 10,
-    fontWeight: '700',
-    marginBottom: 2,
+    fontWeight: '800',
   },
-  title: {
-    color: '#F1F5F9',
-    fontSize: 13,
-    fontWeight: '700',
-    marginBottom: 2,
-  },
-  titleActive: {
+  moduleTagActive: {
     color: '#FFFFFF',
   },
+  title: {
+    color: '#0F172A',
+    fontSize: 14,
+    fontWeight: '800',
+    marginBottom: 3,
+  },
+  titleActive: {
+    color: '#991B1B',
+  },
   metric: {
-    color: '#94A3B8',
+    color: '#64748B',
     fontSize: 11,
+    lineHeight: 15,
   },
 });

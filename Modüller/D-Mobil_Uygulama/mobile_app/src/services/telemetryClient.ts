@@ -63,6 +63,10 @@ export class TelemetryClient {
   resetSessionMetrics(): void {
     this.maxGapMs = 0;
     this.disconnectCount = 0;
+    if (this.status === 'CONNECTED' || this.demoMode) {
+      this.lastPacketAtMs = Date.now();
+      this.errorMessage = null;
+    }
     this.emit();
   }
 
@@ -223,16 +227,25 @@ export class TelemetryClient {
   }
 
   private startWatchdog(): void {
+    let consecutiveOverLimit = 0;
     this.watchdogTimer = setInterval(() => {
       if (!this.shouldReconnect || this.lastPacketAtMs === null) return;
       const age = Date.now() - this.lastPacketAtMs;
-      if (age > this.maxGapMs) {
-        this.maxGapMs = age;
-      }
-      if (age > 2000 && this.status !== 'TIMEOUT') {
-        this.status = 'TIMEOUT';
-        this.disconnectCount += 1;
-        this.errorMessage = `2 sn bağlantı sınırı aşıldı (${(age / 1000).toFixed(1)} sn)`;
+      if (age > 2000) {
+        consecutiveOverLimit += 1;
+        // Ardışık 2 kontrolde (gerçek kopma) ihlal kaydet; anlık JS kare gecikmesinde sahte alarm verme
+        if (consecutiveOverLimit >= 2) {
+          if (age > this.maxGapMs) {
+            this.maxGapMs = age;
+          }
+          if (this.status !== 'TIMEOUT') {
+            this.status = 'TIMEOUT';
+            this.disconnectCount += 1;
+            this.errorMessage = `2 sn bağlantı sınırı aşıldı (${(age / 1000).toFixed(1)} sn)`;
+          }
+        }
+      } else {
+        consecutiveOverLimit = 0;
       }
       this.emit();
     }, 250);

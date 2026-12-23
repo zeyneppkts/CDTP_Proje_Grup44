@@ -187,7 +187,7 @@ async def main() -> None:
     print("=" * 55)
 
     async with websockets.serve(handle_client, host, port):
-        await asyncio.gather(broadcast_loop(hz=2.0), console_control())
+        await asyncio.gather(broadcast_loop(hz=4.0), console_control())
 
 
 if __name__ == "__main__":

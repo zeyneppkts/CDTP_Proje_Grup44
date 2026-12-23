@@ -3,6 +3,7 @@ import {
   Platform,
   SafeAreaView,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -42,6 +43,8 @@ import {
   VisualMotionTracker,
   VisualTrackingState,
 } from './src/vision/motionTracker';
+
+type AppTab = 'LIVE' | 'TASKS' | 'REPORTS';
 
 interface ActiveSessionAcc {
   startedAtMs: number;
@@ -89,10 +92,12 @@ export default function App() {
   const latestPitchRef = useRef<number | null>(null);
   const visualRef = useRef<VisualTrackingState>(INITIAL_VISUAL_STATE);
   const visionBusyRef = useRef<boolean>(false);
+  const demoTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [micPermission, requestMicPermission] = useMicrophonePermissions();
 
+  const [activeTab, setActiveTab] = useState<AppTab>('LIVE');
   const [wsUrl, setWsUrl] = useState('ws://192.168.4.1:8765');
   const [snapshot, setSnapshot] = useState<TelemetrySnapshot>(() =>
     clientRef.current.getSnapshot()
@@ -104,12 +109,13 @@ export default function App() {
   const [visionEnabled, setVisionEnabled] = useState(true);
   const [recordVideo, setRecordVideo] = useState(false);
   const [markerSizeCm, setMarkerSizeCm] = useState(10);
+  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
+  const [visionDebug, setVisionDebug] = useState<string | null>(null);
   const [visualState, setVisualState] = useState<VisualTrackingState>(INITIAL_VISUAL_STATE);
 
   const [latestReport, setLatestReport] = useState<SealedTestReport | null>(null);
   const [history, setHistory] = useState<SealedTestReport[]>([]);
 
-  // Uygulama açılışında cihazda saklı mühürlü raporları yükle (Ö4.4 kalıcılık)
   useEffect(() => {
     loadSavedReports().then((saved) => {
       if (saved.length > 0) {
@@ -118,7 +124,6 @@ export default function App() {
     });
   }, []);
 
-  // Telemetri istemcisine abone ol
   useEffect(() => {
     const client = clientRef.current;
     const unsub = client.subscribe((snap) => {
@@ -126,13 +131,14 @@ export default function App() {
       latestPitchRef.current = snap.latest ? snap.latest.pitch_deg : null;
 
       const inferred = inferMotionFromTelemetry(snap.latest);
-      setVisualState((prev) => {
-        const next = prev.robotVisible
-          ? prev
-          : { ...prev, motionState: inferred.state, direction: inferred.direction };
-        visualRef.current = next;
-        return next;
-      });
+      if (!visualRef.current.robotVisible) {
+        visualRef.current = {
+          ...visualRef.current,
+          motionState: inferred.state,
+          direction: inferred.direction,
+        };
+        setVisualState(visualRef.current);
+      }
 
       const acc = sessionAccRef.current;
       if (acc && snap.latest) {
@@ -140,7 +146,11 @@ export default function App() {
         const elapsed = (nowMs - acc.startedAtMs) / 1000;
         const absPitch = Math.abs(snap.latest.pitch_deg);
         acc.sampleCount += 1;
-        acc.lastCommand = snap.latest.last_cmd;
+        if (snap.latest.last_cmd !== 'STOP' && snap.latest.last_cmd !== 'NONE') {
+          acc.lastCommand = snap.latest.last_cmd;
+        } else if (acc.lastCommand === 'NONE') {
+          acc.lastCommand = snap.latest.last_cmd;
+        }
         if (absPitch > acc.maxAbsPitchDeg) {
           acc.maxAbsPitchDeg = absPitch;
         }
@@ -148,7 +158,6 @@ export default function App() {
           acc.fallDetected = true;
         }
 
-        // Dengede bekleme süresini biriktir (Ö5 5 sn bekleme koşulu)
         const dtSec = Math.min(1.5, Math.max(0, (nowMs - acc.lastSteadyCheckMs) / 1000));
         acc.lastSteadyCheckMs = nowMs;
         if (absPitch < 10.0 && visualRef.current.motionState === 'STATIK_DENGE') {
@@ -162,22 +171,23 @@ export default function App() {
               : Number(elapsed.toFixed(2));
         }
 
-        // Demo modunda kamera önünde işaretçi yoksa mesafe/yön simülasyonu sağla
-        // (Gerçek ESP32/PC kabul testinde mesafe yalnızca kameradaki ArUco takibinden gelir)
         if (snap.demoMode && !visualRef.current.robotVisible) {
           if (inferred.direction !== 'SABIT') {
             acc.dominantDirection = inferred.direction;
           }
-          if (snap.latest.last_cmd === 'FORWARD' || snap.latest.last_cmd === 'BACKWARD') {
-            acc.distanceMeters = Number((acc.distanceMeters + 0.15).toFixed(2));
-            setVisualState((prev) => ({
-              ...prev,
+          if (
+            (snap.latest.last_cmd === 'FORWARD' || snap.latest.last_cmd === 'BACKWARD') &&
+            acc.distanceMeters < 1.0
+          ) {
+            acc.distanceMeters = Number(Math.min(1.0, acc.distanceMeters + 0.125).toFixed(2));
+            visualRef.current = {
+              ...visualRef.current,
               distanceMeters: acc.distanceMeters,
-            }));
+            };
+            setVisualState(visualRef.current);
           }
         }
 
-        // 1 Hz zaman damgalı kayıt (timeline)
         if (elapsed - acc.lastTimelineSec >= 0.95) {
           acc.lastTimelineSec = elapsed;
           acc.timeline.push({
@@ -198,9 +208,10 @@ export default function App() {
     };
   }, []);
 
-  // Kamera karelerinden periyodik ArUco (DICT_4X4_50) analizi (~2 FPS)
   useEffect(() => {
     if (!visionEnabled || !cameraPermission?.granted || Platform.OS === 'web') return;
+    if (activeTab !== 'LIVE' && !isTesting) return;
+
     const interval = setInterval(async () => {
       if (visionBusyRef.current || !cameraRef.current) return;
       if (isTesting && recordVideo) return;
@@ -216,6 +227,9 @@ export default function App() {
         if (!photo?.base64) return;
 
         const detected = analyzeBase64JpegFrame(photo.base64);
+        setVisionDebug(
+          `${photo.width}x${photo.height} · ${detected.markers.length} işaretçi · ${detected.processingMs} ms`
+        );
         const nextVisual = trackerRef.current.update(
           detected.markers,
           detected.processingMs,
@@ -240,17 +254,17 @@ export default function App() {
             acc.dockEnteredAtSec = elapsed;
           }
         }
-      } catch {
-        // Geçici kare hatasında sonraki döngüde devam et
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setVisionDebug(`Kare hatası: ${msg.slice(0, 48)}`);
       } finally {
         visionBusyRef.current = false;
       }
-    }, 500);
+    }, 1000);
 
     return () => clearInterval(interval);
-  }, [visionEnabled, cameraPermission?.granted, isTesting, recordVideo]);
+  }, [visionEnabled, cameraPermission?.granted, isTesting, recordVideo, activeTab]);
 
-  // Test kronometresi + otomatik bitiş koşulları (Statik Denge 30s & Şarj Etme)
   useEffect(() => {
     if (!isTesting) return;
     const timer = setInterval(() => {
@@ -259,7 +273,6 @@ export default function App() {
       const secs = (Date.now() - acc.startedAtMs) / 1000;
       setElapsedSec(secs);
 
-      // Telemetri gelmese bile kamera/kronometre tabanlı 1 Hz zaman damgalı kayıt garantisi
       if (secs - acc.lastTimelineSec >= 1.0) {
         acc.lastTimelineSec = secs;
         acc.timeline.push({
@@ -281,6 +294,27 @@ export default function App() {
     }, 100);
     return () => clearInterval(timer);
   }, [isTesting, selectedTask]);
+
+  const handleCameraReady = async () => {
+    if (!cameraRef.current || Platform.OS === 'web') return;
+    try {
+      const sizes = await cameraRef.current.getAvailablePictureSizesAsync();
+      // Hızlı JPEG çözümleme ve sıfır WebSocket gecikmesi için 640x480 (~0.3 MP) hedefle
+      const parsed = sizes
+        .map((s) => {
+          const [w, h] = s.split('x').map(Number);
+          return { raw: s, w: w || 0, h: h || 0, area: (w || 0) * (h || 0) };
+        })
+        .filter((x) => Math.min(x.w, x.h) >= 320)
+        .sort((a, b) => a.area - b.area);
+
+      if (parsed.length > 0) {
+        setPictureSize(parsed[0].raw);
+      }
+    } catch {
+      // Desteklemeyen cihazlarda varsayılan çözünürlük kullanılır
+    }
+  };
 
   const handleToggleConnection = () => {
     if (
@@ -318,6 +352,7 @@ export default function App() {
   };
 
   const startTest = async () => {
+    setActiveTab('LIVE');
     if (!cameraPermission?.granted) {
       await requestCameraPermission();
     }
@@ -350,6 +385,31 @@ export default function App() {
 
     setIsTesting(true);
 
+    // Yalnızca Demo Modu açıkken seçilen görevin sanal robot akışını başlat
+    demoTimersRef.current.forEach(clearTimeout);
+    demoTimersRef.current = [];
+    if (clientRef.current.getSnapshot().demoMode) {
+      if (selectedTask === 'STATIC_BALANCE') {
+        clientRef.current.setDemoScenario('STATIC');
+      } else if (selectedTask === 'ROBOT_NAVIGATION') {
+        clientRef.current.setDemoScenario('FORWARD');
+        demoTimersRef.current.push(
+          setTimeout(() => clientRef.current.setDemoScenario('STATIC'), 4200)
+        );
+      } else if (selectedTask === 'CHARGING') {
+        clientRef.current.setDemoScenario('STATIC');
+        demoTimersRef.current.push(
+          setTimeout(() => clientRef.current.setDemoScenario('CHARGING'), 2000)
+        );
+      } else if (selectedTask === 'INTEGRATED_MISSION') {
+        clientRef.current.setDemoScenario('STATIC');
+        demoTimersRef.current.push(
+          setTimeout(() => clientRef.current.setDemoScenario('FORWARD'), 6000),
+          setTimeout(() => clientRef.current.setDemoScenario('CHARGING'), 10500)
+        );
+      }
+    }
+
     if (recordVideo && Platform.OS !== 'web' && cameraRef.current) {
       try {
         recordingPromiseRef.current = cameraRef.current.recordAsync({
@@ -362,6 +422,8 @@ export default function App() {
   };
 
   const stopTest = async () => {
+    demoTimersRef.current.forEach(clearTimeout);
+    demoTimersRef.current = [];
     const acc = sessionAccRef.current;
     if (!acc) return;
     sessionAccRef.current = null;
@@ -427,12 +489,30 @@ export default function App() {
     snapshot.status === 'CONNECTING' ||
     snapshot.status === 'TIMEOUT';
 
-  // Ö5: Son 4 bağımsız Bütünleşik Görev tekrarı
+  const currentTaskDef = OFFICIAL_TASKS.find((t) => t.id === selectedTask)!;
   const integratedRuns = history
     .filter((r) => r.payload.stats.taskId === 'INTEGRATED_MISSION')
     .slice(0, 4)
     .reverse();
   const integratedScore = integratedRuns.filter((r) => r.payload.passed).length * 5;
+
+  const connDotColor =
+    snapshot.status === 'CONNECTED'
+      ? '#10B981'
+      : snapshot.status === 'CONNECTING'
+      ? '#F59E0B'
+      : snapshot.status === 'TIMEOUT'
+      ? '#DC2626'
+      : '#94A3B8';
+
+  const connLabel =
+    snapshot.status === 'CONNECTED'
+      ? `${snapshot.demoMode ? 'Demo' : 'ESP32'} · ${snapshot.hz.toFixed(1)} Hz`
+      : snapshot.status === 'CONNECTING'
+      ? 'Bağlanıyor...'
+      : snapshot.status === 'TIMEOUT'
+      ? 'Kopma > 2sn'
+      : 'Bağlı Değil';
 
   const demoButtons: { label: string; scenario: DemoScenario }[] = [
     { label: 'Statik', scenario: 'STATIC' },
@@ -444,188 +524,173 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <StatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.scroll}>
-        <View style={styles.header}>
-          <Text style={styles.appTitle}>CDTP Grup 44 — Modül D</Text>
-          <Text style={styles.appSub}>
-            ArUco Görsel Takip & Otomatik Değerlendirme (Salt Okunur)
-          </Text>
+      <StatusBar style="dark" />
+
+      {/* Klinik Modern Üst Bar */}
+      <View style={styles.topBar}>
+        <View style={styles.brandRow}>
+          <View style={styles.crest}>
+            <Text style={styles.crestText}>✚</Text>
+          </View>
+          <View>
+            <Text style={styles.appTitle}>Hasta Destek İzleyici</Text>
+            <Text style={styles.appSub}>YTÜ ÇDTP Grup 44 · Modül D</Text>
+          </View>
         </View>
 
-        {/* WebSocket Bağlantı Çubuğu */}
-        <View style={styles.connectRow}>
-          <TextInput
-            style={styles.input}
-            value={wsUrl}
-            onChangeText={setWsUrl}
-            placeholder="ws://192.168.4.1:8765"
-            placeholderTextColor="#64748B"
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={!isConnectedOrActive}
-          />
+        <TouchableOpacity
+          style={styles.statusPill}
+          onPress={() => setActiveTab('REPORTS')}
+        >
+          <View style={[styles.statusDot, { backgroundColor: connDotColor }]} />
+          <Text style={styles.statusPillText}>{connLabel}</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* SEKME 1: CANLI İZLEME (BENTO) */}
+      {activeTab === 'LIVE' ? (
+        <ScrollView contentContainerStyle={styles.scroll}>
+          {/* Kamera Kartı */}
+          <View style={styles.cameraContainer}>
+            {cameraPermission?.granted ? (
+              <CameraView
+                ref={cameraRef}
+                style={styles.camera}
+                facing="back"
+                flash="off"
+                animateShutter={false}
+                videoQuality="720p"
+                pictureSize={pictureSize}
+                onCameraReady={handleCameraReady}
+                mode={recordVideo ? 'video' : 'picture'}
+              />
+            ) : (
+              <View style={styles.cameraPlaceholder}>
+                <Text style={styles.placeholderText}>
+                  Sabit kamera ArUco takibi için kamera izni gereklidir.
+                </Text>
+                <TouchableOpacity
+                  style={styles.tealBtn}
+                  onPress={requestCameraPermission}
+                >
+                  <Text style={styles.tealBtnText}>Kamera İznini Ver</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <CameraHudOverlay
+              visual={visualState}
+              isTesting={isTesting}
+              elapsedSec={elapsedSec}
+              visionActive={visionEnabled && Boolean(cameraPermission?.granted)}
+              visionDebug={visionDebug}
+            />
+          </View>
+
+          {/* Demo Senaryo Şeridi (Yalnızca Demo Modu açıkken) */}
+          {snapshot.demoMode ? (
+            <View style={styles.demoBar}>
+              {demoButtons.map((btn) => (
+                <TouchableOpacity
+                  key={btn.scenario}
+                  style={styles.demoBtn}
+                  onPress={() => {
+                    demoTimersRef.current.forEach(clearTimeout);
+                    demoTimersRef.current = [];
+                    clientRef.current.setDemoScenario(btn.scenario);
+                  }}
+                >
+                  <Text style={styles.demoBtnText}>{btn.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
+
+          {/* 2x2 Bento Telemetri Kartları */}
+          <TelemetryBar snapshot={snapshot} visual={visualState} />
+
+          {/* Aktif Görev Özet Kartı */}
+          <TouchableOpacity
+            style={styles.activeTaskCard}
+            disabled={isTesting}
+            onPress={() => setActiveTab('TASKS')}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.activeTaskEyebrow}>
+                SEÇİLİ GÖREV · {currentTaskDef.moduleCode.toUpperCase()}
+              </Text>
+              <Text style={styles.activeTaskTitle}>{currentTaskDef.title}</Text>
+              <Text style={styles.activeTaskSub}>{currentTaskDef.metricSummary}</Text>
+            </View>
+            <View style={styles.changePill}>
+              <Text style={styles.changePillText}>Değiştir</Text>
+            </View>
+          </TouchableOpacity>
+
+          {/* Ana Başlat / Bitir Butonu */}
           <TouchableOpacity
             style={[
-              styles.connectBtn,
-              { backgroundColor: isConnectedOrActive ? '#DC2626' : '#0284C7' },
+              styles.primaryBtn,
+              { backgroundColor: isTesting ? '#DC2626' : '#0D9488' },
             ]}
-            onPress={handleToggleConnection}
+            onPress={isTesting ? stopTest : startTest}
           >
-            <Text style={styles.connectBtnText}>
-              {isConnectedOrActive ? 'Kes' : 'Bağlan'}
+            <Text style={styles.primaryBtnText}>
+              {isTesting
+                ? `TESTİ BİTİR VE MÜHÜRLE (${elapsedSec.toFixed(1)} sn)`
+                : 'TESTİ BAŞLAT (ÖLÇÜM + RAPOR)'}
             </Text>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
+      ) : null}
 
-        {/* Hızlı Profil & Demo Seçici */}
-        <View style={styles.presetRow}>
-          <TouchableOpacity
-            style={styles.presetChip}
-            disabled={isConnectedOrActive}
-            onPress={() => setWsUrl('ws://192.168.4.1:8765')}
-          >
-            <Text style={styles.presetText}>ESP32 SoftAP</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.presetChip}
-            disabled={isConnectedOrActive}
-            onPress={() => setWsUrl('ws://10.115.12.46:8765')}
-          >
-            <Text style={styles.presetText}>PC Simülatör</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.presetChip, snapshot.demoMode && styles.presetChipDemo]}
-            onPress={handleToggleDemo}
-          >
-            <Text style={styles.presetText}>
-              {snapshot.demoMode ? 'Demo: AÇIK' : 'Demo Modu'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {snapshot.demoMode ? (
-          <View style={styles.demoBar}>
-            {demoButtons.map((btn) => (
-              <TouchableOpacity
-                key={btn.scenario}
-                style={styles.demoBtn}
-                onPress={() => clientRef.current.setDemoScenario(btn.scenario)}
-              >
-                <Text style={styles.demoBtnText}>{btn.label}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        ) : null}
-
-        {/* Canlı Telemetri Paneli (Ö4.1) */}
-        <TelemetryBar snapshot={snapshot} />
-
-        {/* Kamera İzleme ve ArUco HUD Paneli (Ö4.2) */}
-        <View style={styles.cameraContainer}>
-          {cameraPermission?.granted ? (
-            <CameraView
-              ref={cameraRef}
-              style={styles.camera}
-              facing="back"
-              mode={recordVideo ? 'video' : 'picture'}
-            />
-          ) : (
-            <View style={styles.cameraPlaceholder}>
-              <Text style={styles.placeholderText}>
-                Sabit kamera ArUco takibi için kamera izni gereklidir.
-              </Text>
-              <TouchableOpacity
-                style={styles.permBtn}
-                onPress={requestCameraPermission}
-              >
-                <Text style={styles.connectBtnText}>Kamera İznini Ver</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          <CameraHudOverlay
-            visual={visualState}
-            isTesting={isTesting}
-            elapsedSec={elapsedSec}
-            visionActive={visionEnabled && Boolean(cameraPermission?.granted)}
+      {/* SEKME 2: GÖREVLER, Ö5 SERİ & KALİBRASYON */}
+      {activeTab === 'TASKS' ? (
+        <ScrollView contentContainerStyle={styles.scroll}>
+          <Text style={styles.sectionHeader}>Değerlendirme Görevi Seçimi</Text>
+          <TaskSelector
+            selectedTask={selectedTask}
+            disabled={isTesting}
+            onSelect={setSelectedTask}
           />
-        </View>
 
-        {/* Kamera & Kalibrasyon Araç Çubuğu */}
-        <View style={styles.visionToolbar}>
-          <TouchableOpacity
-            style={[styles.toolChip, visionEnabled && styles.toolChipActive]}
-            onPress={() => setVisionEnabled((v) => !v)}
-            disabled={isTesting}
-          >
-            <Text style={styles.toolChipText}>
-              ArUco: {visionEnabled ? 'AÇIK' : 'KAPALI'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.toolChip, recordVideo && styles.toolChipActive]}
-            onPress={() => setRecordVideo((r) => !r)}
-            disabled={isTesting}
-          >
-            <Text style={styles.toolChipText}>
-              MP4: {recordVideo ? 'AÇIK' : 'KAPALI'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.toolChip}
-            onPress={() => {
-              const idx = MARKER_SIZES_CM.indexOf(markerSizeCm);
-              handleSelectMarkerSize(MARKER_SIZES_CM[(idx + 1) % MARKER_SIZES_CM.length]);
-            }}
-            disabled={isTesting}
-          >
-            <Text style={styles.toolChipText}>ID0: {markerSizeCm} cm</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.toolChip}
-            onPress={handleResetCalibration}
-            disabled={isTesting}
-          >
-            <Text style={styles.toolChipText}>Sıfırla</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Görev Seçimi (Ö4.3) */}
-        <Text style={styles.sectionHeader}>Test Görevi Seçimi</Text>
-        <TaskSelector
-          selectedTask={selectedTask}
-          disabled={isTesting}
-          onSelect={setSelectedTask}
-        />
-
-        {/* Ö5 Bütünleşik Görev 4x5 Puanlık Seri Takip Paneli */}
-        {selectedTask === 'INTEGRATED_MISSION' ? (
-          <View style={styles.seriesBox}>
-            <View style={styles.seriesHeader}>
-              <Text style={styles.sectionHeader}>Ö5 Seri Takibi (4 Bağımsız Tekrar)</Text>
-              <Text style={styles.seriesScore}>{integratedScore} / 20 Puan</Text>
+          {/* Ö5 Seri Takip Kartı */}
+          <View style={styles.bentoCard}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.cardTitle}>Ö5 Bütünleşik Görev Serisi</Text>
+              <Text style={styles.scoreBadge}>{integratedScore} / 20 Puan</Text>
             </View>
+            <Text style={styles.cardDesc}>
+              Aynı bütünleşik görev 4 bağımsız kez uygulanır; her eksiksiz tekrar 5 puandır.
+            </Text>
             <View style={styles.seriesRow}>
               {[0, 1, 2, 3].map((slot) => {
                 const run = integratedRuns[slot];
-                const bg = !run
-                  ? '#0F172A'
+                const slotStyle = !run
+                  ? styles.slotPending
                   : run.payload.passed
-                  ? '#14532D'
-                  : '#7F1D1D';
+                  ? styles.slotPass
+                  : styles.slotFail;
                 return (
                   <TouchableOpacity
                     key={slot}
                     disabled={!run}
                     onPress={() => run && setLatestReport(run)}
-                    style={[styles.seriesSlot, { backgroundColor: bg }]}
+                    style={[styles.seriesSlot, slotStyle]}
                   >
-                    <Text style={styles.seriesSlotTitle}>#{slot + 1}</Text>
-                    <Text style={styles.seriesSlotStatus}>
+                    <Text style={styles.seriesSlotTitle}>Deneme #{slot + 1}</Text>
+                    <Text
+                      style={[
+                        styles.seriesSlotStatus,
+                        {
+                          color: !run
+                            ? '#64748B'
+                            : run.payload.passed
+                            ? '#047857'
+                            : '#B91C1C',
+                        },
+                      ]}
+                    >
                       {!run ? 'Bekliyor' : run.payload.passed ? 'GEÇTİ (5)' : 'KALDI (0)'}
                     </Text>
                   </TouchableOpacity>
@@ -633,49 +698,226 @@ export default function App() {
               })}
             </View>
           </View>
-        ) : null}
 
-        {/* Test Başlat / Bitir Kontrolü */}
+          {/* Kamera & ArUco Kalibrasyon Kartı */}
+          <View style={styles.bentoCard}>
+            <Text style={styles.cardTitle}>Kamera & ArUco Kalibrasyonu</Text>
+            <View style={styles.visionToolbar}>
+              <TouchableOpacity
+                style={[styles.toolChip, visionEnabled && styles.toolChipActive]}
+                onPress={() => setVisionEnabled((v) => !v)}
+                disabled={isTesting}
+              >
+                <Text
+                  style={[
+                    styles.toolChipText,
+                    visionEnabled && styles.toolChipTextActive,
+                  ]}
+                >
+                  ArUco: {visionEnabled ? 'AÇIK' : 'KAPALI'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.toolChip, recordVideo && styles.toolChipActive]}
+                onPress={() => setRecordVideo((r) => !r)}
+                disabled={isTesting}
+              >
+                <Text
+                  style={[
+                    styles.toolChipText,
+                    recordVideo && styles.toolChipTextActive,
+                  ]}
+                >
+                  MP4: {recordVideo ? 'AÇIK' : 'KAPALI'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.visionToolbar}>
+              <TouchableOpacity
+                style={styles.toolChip}
+                onPress={() => {
+                  const idx = MARKER_SIZES_CM.indexOf(markerSizeCm);
+                  handleSelectMarkerSize(
+                    MARKER_SIZES_CM[(idx + 1) % MARKER_SIZES_CM.length]
+                  );
+                }}
+                disabled={isTesting}
+              >
+                <Text style={styles.toolChipText}>Robot ID 0 Boyutu: {markerSizeCm} cm</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.toolChip}
+                onPress={handleResetCalibration}
+                disabled={isTesting}
+              >
+                <Text style={styles.toolChipText}>Referansı Sıfırla (0 m)</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </ScrollView>
+      ) : null}
+
+      {/* SEKME 3: BAĞLANTI & DEĞİŞTİRİLEMEZ RAPORLAR */}
+      {activeTab === 'REPORTS' ? (
+        <ScrollView contentContainerStyle={styles.scroll}>
+          {/* Bağlantı Kartı */}
+          <View style={styles.bentoCard}>
+            <Text style={styles.cardTitle}>Kablosuz Robot Bağlantısı (Salt Okunur)</Text>
+            <View style={styles.connectRow}>
+              <TextInput
+                style={styles.input}
+                value={wsUrl}
+                onChangeText={setWsUrl}
+                placeholder="ws://192.168.4.1:8765"
+                placeholderTextColor="#94A3B8"
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!isConnectedOrActive}
+              />
+              <TouchableOpacity
+                style={[
+                  styles.connectBtn,
+                  { backgroundColor: isConnectedOrActive ? '#DC2626' : '#0D9488' },
+                ]}
+                onPress={handleToggleConnection}
+              >
+                <Text style={styles.connectBtnText}>
+                  {isConnectedOrActive ? 'Kes' : 'Bağlan'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.presetRow}>
+              <TouchableOpacity
+                style={styles.presetChip}
+                disabled={isConnectedOrActive}
+                onPress={() => setWsUrl('ws://192.168.4.1:8765')}
+              >
+                <Text style={styles.presetText}>ESP32 SoftAP</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.presetChip}
+                disabled={isConnectedOrActive}
+                onPress={() => setWsUrl('ws://192.168.1.159:8765')}
+              >
+                <Text style={styles.presetText}>PC Simülatör</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.presetChip, snapshot.demoMode && styles.presetChipDemo]}
+                onPress={handleToggleDemo}
+              >
+                <Text
+                  style={[
+                    styles.presetText,
+                    snapshot.demoMode && { color: '#92400E' },
+                  ]}
+                >
+                  {snapshot.demoMode ? 'Demo: AÇIK' : 'Demo Modu'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Kalıcı SHA-256 Rapor Geçmişi */}
+          <View style={styles.bentoCard}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.cardTitle}>Değiştirilemez Raporlar (SHA-256)</Text>
+              <Text style={styles.countText}>{history.length} kayıt</Text>
+            </View>
+
+            {history.length === 0 ? (
+              <Text style={styles.emptyText}>
+                Henüz kaydedilmiş test raporu yok. Canlı İzleme sekmesinden bir test başlatın.
+              </Text>
+            ) : (
+              history.slice(0, 15).map((item) => (
+                <TouchableOpacity
+                  key={item.payload.reportId}
+                  style={styles.historyRow}
+                  onPress={() => setLatestReport(item)}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.historyTitle}>
+                      {item.payload.taskTitle} ({item.payload.moduleCode})
+                    </Text>
+                    <Text style={styles.historySub}>
+                      {item.payload.stats.durationSec.toFixed(1)} sn ·{' '}
+                      {item.payload.stats.distanceMeters.toFixed(2)} m · SHA-256
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.resultPill,
+                      {
+                        backgroundColor: item.payload.passed ? '#ECFDF5' : '#FEF2F2',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.resultPillText,
+                        { color: item.payload.passed ? '#059669' : '#DC2626' },
+                      ]}
+                    >
+                      {item.payload.passed ? 'GEÇTİ' : 'KALDI'}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+        </ScrollView>
+      ) : null}
+
+      {/* Alt 3'lü Modern Sekme Çubuğu */}
+      <View style={styles.bottomNav}>
         <TouchableOpacity
-          style={[
-            styles.primaryBtn,
-            { backgroundColor: isTesting ? '#EF4444' : '#22C55E' },
-          ]}
-          onPress={isTesting ? stopTest : startTest}
+          style={styles.navItem}
+          onPress={() => setActiveTab('LIVE')}
         >
-          <Text style={styles.primaryBtnText}>
-            {isTesting ? 'TESTİ BİTİR VE RAPORLA' : 'TESTİ BAŞLAT (ÖLÇÜM + RAPOR)'}
+          <Text
+            style={[
+              styles.navLabel,
+              activeTab === 'LIVE' && styles.navLabelActive,
+            ]}
+          >
+            {activeTab === 'LIVE' ? '● Canlı İzleme' : 'Canlı İzleme'}
           </Text>
         </TouchableOpacity>
 
-        {/* Kalıcı Mühürlü Rapor Geçmişi (Ö4.4) */}
-        {history.length > 0 ? (
-          <View style={styles.historyBox}>
-            <Text style={styles.sectionHeader}>
-              Kaydedilen Değiştirilemez Raporlar ({history.length})
-            </Text>
-            {history.slice(0, 10).map((item) => (
-              <TouchableOpacity
-                key={item.payload.reportId}
-                style={styles.historyRow}
-                onPress={() => setLatestReport(item)}
-              >
-                <Text style={styles.historyTitle}>
-                  {item.payload.taskTitle} ({item.payload.stats.durationSec.toFixed(1)} sn)
-                </Text>
-                <Text
-                  style={[
-                    styles.historyStatus,
-                    { color: item.payload.passed ? '#4ADE80' : '#F87171' },
-                  ]}
-                >
-                  {item.payload.passed ? 'GEÇTİ' : 'KALDI'}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        ) : null}
-      </ScrollView>
+        <TouchableOpacity
+          style={styles.navItem}
+          onPress={() => setActiveTab('TASKS')}
+        >
+          <Text
+            style={[
+              styles.navLabel,
+              activeTab === 'TASKS' && styles.navLabelActive,
+            ]}
+          >
+            {activeTab === 'TASKS' ? '● Görev & Ö5' : 'Görev & Ö5'}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.navItem}
+          onPress={() => setActiveTab('REPORTS')}
+        >
+          <Text
+            style={[
+              styles.navLabel,
+              activeTab === 'REPORTS' && styles.navLabelActive,
+            ]}
+          >
+            {activeTab === 'REPORTS'
+              ? `● Rapor & Ağ (${history.length})`
+              : `Rapor & Ağ (${history.length})`}
+          </Text>
+        </TouchableOpacity>
+      </View>
 
       <ReportModal report={latestReport} onClose={() => setLatestReport(null)} />
     </SafeAreaView>
@@ -685,96 +927,80 @@ export default function App() {
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: '#020617',
+    backgroundColor: '#F4F7FA',
   },
-  scroll: {
-    padding: 14,
+  topBar: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingTop: Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) + 10 : 12,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
   },
-  header: {
-    marginTop: 4,
+  crest: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#DC2626',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  crestText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '900',
   },
   appTitle: {
-    color: '#F8FAFC',
-    fontSize: 19,
+    color: '#0F172A',
+    fontSize: 16,
     fontWeight: '900',
   },
   appSub: {
-    color: '#94A3B8',
-    fontSize: 12,
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '600',
   },
-  connectRow: {
+  statusPill: {
     flexDirection: 'row',
-    gap: 8,
-  },
-  input: {
-    flex: 1,
-    backgroundColor: '#1E293B',
-    color: '#F8FAFC',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    borderWidth: 1,
-    borderColor: '#334155',
-  },
-  connectBtn: {
-    paddingHorizontal: 18,
-    borderRadius: 10,
-    justifyContent: 'center',
-  },
-  connectBtnText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  presetRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  presetChip: {
-    flex: 1,
-    backgroundColor: '#0F172A',
-    borderWidth: 1,
-    borderColor: '#334155',
-    borderRadius: 8,
-    paddingVertical: 6,
     alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
-  presetChipDemo: {
-    borderColor: '#F59E0B',
-    backgroundColor: '#451A03',
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
-  presetText: {
-    color: '#CBD5E1',
+  statusPillText: {
+    color: '#0F172A',
     fontSize: 11,
     fontWeight: '700',
   },
-  demoBar: {
-    flexDirection: 'row',
-    gap: 5,
-  },
-  demoBtn: {
-    flex: 1,
-    backgroundColor: '#1E293B',
-    borderColor: '#F59E0B',
-    borderWidth: 1,
-    borderRadius: 6,
-    paddingVertical: 6,
-    alignItems: 'center',
-  },
-  demoBtnText: {
-    color: '#FDE68A',
-    fontSize: 10,
-    fontWeight: '700',
+  scroll: {
+    padding: 14,
+    gap: 12,
+    paddingBottom: 24,
   },
   cameraContainer: {
-    height: 240,
-    borderRadius: 14,
+    height: 255,
+    borderRadius: 20,
     overflow: 'hidden',
     backgroundColor: '#0F172A',
     borderWidth: 1,
-    borderColor: '#334155',
+    borderColor: '#CBD5E1',
   },
   camera: {
     flex: 1,
@@ -787,58 +1013,123 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   placeholderText: {
-    color: '#94A3B8',
+    color: '#CBD5E1',
     textAlign: 'center',
     fontSize: 13,
   },
-  permBtn: {
-    backgroundColor: '#0284C7',
+  tealBtn: {
+    backgroundColor: '#0D9488',
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderRadius: 8,
+    borderRadius: 10,
   },
-  visionToolbar: {
+  tealBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  demoBar: {
     flexDirection: 'row',
     gap: 6,
   },
-  toolChip: {
+  demoBtn: {
     flex: 1,
-    backgroundColor: '#1E293B',
-    borderRadius: 8,
-    paddingVertical: 8,
-    alignItems: 'center',
+    backgroundColor: '#FFFBEB',
+    borderColor: '#F59E0B',
     borderWidth: 1,
-    borderColor: '#334155',
+    borderRadius: 10,
+    paddingVertical: 7,
+    alignItems: 'center',
   },
-  toolChipActive: {
-    borderColor: '#22C55E',
-    backgroundColor: '#052E16',
-  },
-  toolChipText: {
-    color: '#E2E8F0',
+  demoBtnText: {
+    color: '#92400E',
     fontSize: 10,
-    fontWeight: '700',
-  },
-  sectionHeader: {
-    color: '#CBD5E1',
-    fontSize: 13,
     fontWeight: '800',
   },
-  seriesBox: {
-    backgroundColor: '#1E293B',
-    borderRadius: 10,
-    padding: 10,
-    gap: 8,
+  activeTaskCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 14,
     borderWidth: 1,
-    borderColor: '#334155',
+    borderColor: '#E2E8F0',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
-  seriesHeader: {
+  activeTaskEyebrow: {
+    color: '#DC2626',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  activeTaskTitle: {
+    color: '#0F172A',
+    fontSize: 15,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  activeTaskSub: {
+    color: '#64748B',
+    fontSize: 11,
+    marginTop: 1,
+  },
+  changePill: {
+    backgroundColor: '#F0FDFA',
+    borderColor: '#99F6E4',
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  changePillText: {
+    color: '#0D9488',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  primaryBtn: {
+    paddingVertical: 16,
+    borderRadius: 16,
+    alignItems: 'center',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 3,
+  },
+  primaryBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '900',
+    fontSize: 14,
+    letterSpacing: 0.3,
+  },
+  sectionHeader: {
+    color: '#0F172A',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  bentoCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 14,
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  seriesScore: {
-    color: '#38BDF8',
+  cardTitle: {
+    color: '#0F172A',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  cardDesc: {
+    color: '#64748B',
+    fontSize: 12,
+  },
+  scoreBadge: {
+    color: '#0D9488',
     fontSize: 13,
     fontWeight: '900',
   },
@@ -848,53 +1139,164 @@ const styles = StyleSheet.create({
   },
   seriesSlot: {
     flex: 1,
-    borderRadius: 8,
-    paddingVertical: 8,
+    borderRadius: 12,
+    paddingVertical: 10,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#334155',
+  },
+  slotPending: {
+    backgroundColor: '#F8FAFC',
+    borderColor: '#E2E8F0',
+  },
+  slotPass: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  slotFail: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
   },
   seriesSlotTitle: {
-    color: '#94A3B8',
+    color: '#64748B',
     fontSize: 10,
     fontWeight: '700',
   },
   seriesSlotStatus: {
-    color: '#F8FAFC',
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '900',
     marginTop: 2,
   },
-  primaryBtn: {
-    paddingVertical: 15,
+  visionToolbar: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  toolChip: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
     borderRadius: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  toolChipActive: {
+    borderColor: '#0D9488',
+    backgroundColor: '#F0FDFA',
+  },
+  toolChipText: {
+    color: '#334155',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  toolChipTextActive: {
+    color: '#0F766E',
+  },
+  connectRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  input: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    color: '#0F172A',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  connectBtn: {
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    justifyContent: 'center',
+  },
+  connectBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+    fontSize: 13,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  presetChip: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    paddingVertical: 8,
     alignItems: 'center',
   },
-  primaryBtnText: {
-    color: '#020617',
-    fontWeight: '900',
-    fontSize: 14,
+  presetChipDemo: {
+    borderColor: '#F59E0B',
+    backgroundColor: '#FFFBEB',
   },
-  historyBox: {
-    backgroundColor: '#1E293B',
-    borderRadius: 12,
-    padding: 12,
-    gap: 8,
+  presetText: {
+    color: '#334155',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  countText: {
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  emptyText: {
+    color: '#64748B',
+    fontSize: 12,
   },
   historyRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#0F172A',
-    padding: 10,
-    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 12,
+    borderRadius: 12,
+    gap: 8,
   },
   historyTitle: {
-    color: '#E2E8F0',
-    fontSize: 12,
-    fontWeight: '600',
+    color: '#0F172A',
+    fontSize: 13,
+    fontWeight: '700',
   },
-  historyStatus: {
+  historySub: {
+    color: '#64748B',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  resultPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  resultPillText: {
+    fontSize: 11,
+    fontWeight: '900',
+  },
+  bottomNav: {
+    flexDirection: 'row',
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'android' ? 18 : 12,
+    paddingHorizontal: 8,
+  },
+  navItem: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  navLabel: {
+    color: '#64748B',
     fontSize: 12,
-    fontWeight: '800',
+    fontWeight: '700',
+  },
+  navLabelActive: {
+    color: '#DC2626',
+    fontWeight: '900',
   },
 });

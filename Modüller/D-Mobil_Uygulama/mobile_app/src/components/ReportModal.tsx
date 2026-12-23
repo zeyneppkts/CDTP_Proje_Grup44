@@ -39,14 +39,14 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
           <View
             style={[
               styles.resultBanner,
-              { backgroundColor: payload.passed ? '#16A34A' : '#DC2626' },
+              { backgroundColor: payload.passed ? '#0D9488' : '#DC2626' },
             ]}
           >
             <Text style={styles.resultTitle}>
-              {payload.passed ? 'GEÇTİ (5 / 5 PUAN)' : 'KALDI (0 / 5 PUAN)'}
+              {payload.passed ? 'GEÇTİ · 5 / 5 PUAN' : 'KALDI · 0 / 5 PUAN'}
             </Text>
             <Text style={styles.resultSub}>
-              {payload.taskTitle} ({payload.moduleCode}) — Salt Okunur Rapor
+              {payload.taskTitle} ({payload.moduleCode}) — Salt Okunur Klinik Rapor
             </Text>
           </View>
 
@@ -113,14 +113,14 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
               <Text
                 style={[
                   styles.verifyText,
-                  { color: verified === false ? '#F87171' : '#4ADE80' },
+                  { color: verified === false ? '#DC2626' : '#059669' },
                 ]}
               >
                 Durum:{' '}
                 {verified === true
-                  ? 'DOĞRULANDI (Değiştirilmemiş)'
+                  ? '✓ DOĞRULANDI (Değiştirilmemiş)'
                   : verified === false
-                  ? 'UYARI: BÜTÜNLÜK BOZULMUŞ!'
+                  ? '⚠ UYARI: BÜTÜNLÜK BOZULMUŞ!'
                   : 'Kontrol ediliyor...'}
               </Text>
               <Text style={styles.hashText} selectable>
@@ -140,7 +140,7 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
               </TouchableOpacity>
             ) : null}
             <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
-              <Text style={styles.btnText}>Kapat</Text>
+              <Text style={styles.closeBtnText}>Kapat</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -152,20 +152,20 @@ export const ReportModal: React.FC<Props> = ({ report, onClose }) => {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(2, 6, 23, 0.85)',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'center',
     padding: 16,
   },
   sheet: {
-    backgroundColor: '#0F172A',
-    borderRadius: 16,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 22,
     overflow: 'hidden',
     maxHeight: '88%',
     borderWidth: 1,
-    borderColor: '#334155',
+    borderColor: '#E2E8F0',
   },
   resultBanner: {
-    padding: 16,
+    padding: 18,
     alignItems: 'center',
   },
   resultTitle: {
@@ -174,7 +174,7 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
   resultSub: {
-    color: '#F1F5F9',
+    color: '#F0FDFA',
     fontSize: 12,
     marginTop: 2,
   },
@@ -182,43 +182,45 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   box: {
-    backgroundColor: '#1E293B',
-    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
     padding: 12,
     gap: 4,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
   sectionTitle: {
-    color: '#38BDF8',
+    color: '#0D9488',
     fontSize: 13,
     fontWeight: '800',
     marginBottom: 4,
   },
   rowText: {
-    color: '#E2E8F0',
+    color: '#1E293B',
     fontSize: 12,
   },
   reasonText: {
-    color: '#CBD5E1',
+    color: '#334155',
     fontSize: 12,
     lineHeight: 18,
   },
   timelineText: {
-    color: '#94A3B8',
+    color: '#475569',
     fontSize: 10,
     fontFamily: 'monospace',
   },
   verifyText: {
-    fontWeight: '700',
+    fontWeight: '800',
     fontSize: 12,
   },
   hashText: {
-    color: '#94A3B8',
+    color: '#475569',
     fontSize: 10,
     fontFamily: 'monospace',
     marginTop: 4,
   },
   metaText: {
-    color: '#64748B',
+    color: '#94A3B8',
     fontSize: 10,
     marginTop: 2,
   },
@@ -226,25 +228,31 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     padding: 12,
     gap: 10,
+    backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
-    borderTopColor: '#1E293B',
+    borderTopColor: '#E2E8F0',
   },
   shareBtn: {
     flex: 1,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#0D9488',
     paddingVertical: 12,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: 'center',
   },
   closeBtn: {
     flex: 1,
-    backgroundColor: '#334155',
+    backgroundColor: '#E2E8F0',
     paddingVertical: 12,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: 'center',
   },
   btnText: {
     color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  closeBtnText: {
+    color: '#0F172A',
     fontWeight: '700',
     fontSize: 13,
   },
